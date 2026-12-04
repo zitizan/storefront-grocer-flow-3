@@ -55,8 +55,14 @@ import {
 } from '../utils/catalogCrud';
 import { getReadableContrastColor, normalizeHexColor } from '../utils/brandColor';
 import { isValidHostname, normalizeDomainInput, stripWwwPrefix } from '../utils/customDomain';
+import {
+  BACKEND_AUTO_SYNC_INTERVAL_MS,
+  hasSnapshotChanged,
+  shouldRunBackgroundPull,
+} from '../utils/backgroundSync';
 import { deriveFreshStoreBootConfig } from '../utils/freshStoreConfig';
 import {
+  cleanupStoreByKeywordInFirestore,
   deleteBannerFromFirestore,
   deleteCategoryFromFirestore,
   deleteDepartmentFromFirestore,
@@ -65,6 +71,8 @@ import {
   deleteTenantFromFirestore,
   fetchAllTenantsForAdminFromFirestore,
   isFirebaseVerifiedSession,
+  pullPublicStorefrontFromFirestore,
+  pullStoreOrdersFromFirestore,
   resolveStoreIdByDomainFromFirestore,
   subscribeToPublicStorefront,
   subscribeToStoreOrders,
@@ -229,6 +237,7 @@ interface AppStateContextValue {
     store: { name: string; customDomain?: string; whatsappNumber?: string },
     targetRoute?: AppRoute,
   ) => void;
+  restoreDailyEssentialsStore: (targetRoute?: AppRoute) => void;
 
   // Merchant data
   onboardingSteps: OnboardingStep[];
@@ -507,33 +516,104 @@ function defaultImageForCategory(category: string): string {
 }
 
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
-  // If Fresh-Store env mode is activated for a new customer domain, clear stale demo local cache once per store slug
+  // One-time startup migration / boot check:
+  // 1) Clear demo cache in Fresh-Store mode
+  // 2) Otherwise remove any leftover "Khan" tenant/store cache and restore Daily Essentials
   useState(() => {
-    if (!FRESH_BOOT_CONFIG.enabled) return true;
     try {
-      const markerKey = 'gf_fresh_boot_key_v1';
-      if (localStorage.getItem(markerKey) !== FRESH_BOOT_CONFIG.storeSlugKey) {
-        [
-          ACTIVE_STORE_STORAGE_KEY,
+      if (FRESH_BOOT_CONFIG.enabled) {
+        const markerKey = 'gf_fresh_boot_key_v1';
+        if (localStorage.getItem(markerKey) !== FRESH_BOOT_CONFIG.storeSlugKey) {
+          [
+            ACTIVE_STORE_STORAGE_KEY,
+            STORE_WORKSPACES_STORAGE_KEY,
+            'gf_is_custom_store_v1',
+            'gf_onboarding_v1',
+            'gf_departments_v1',
+            'gf_categories_v1',
+            'gf_products_v2',
+            'gf_products_v1',
+            'gf_sheet_sync_v1',
+            'gf_banners_v1',
+            'gf_branding_v1',
+            'gf_coupons_v1',
+            'gf_shipping_v1',
+            'gf_orders_v1',
+            'gf_tenants_v1',
+            'gf_users_v1',
+            'gf_settings_v1',
+            'gf_auth_user_v1',
+          ].forEach((k) => localStorage.removeItem(k));
+          localStorage.setItem(markerKey, FRESH_BOOT_CONFIG.storeSlugKey);
+        }
+        return true;
+      }
+
+      const restoreMarker = 'gf_restore_dailyessentials_v1';
+      if (!localStorage.getItem(restoreMarker)) {
+        const matchesKhan = (val?: string | null) => Boolean(val && /khan/i.test(val));
+        const activeKey = localStorage.getItem(ACTIVE_STORE_STORAGE_KEY);
+        const storedBranding = loadStored<Partial<StoreBranding> | null>('gf_branding_v1', null);
+        const wasOnKhan = matchesKhan(activeKey) || matchesKhan(storedBranding?.storeName);
+
+        const storedTenants = loadStored<Tenant[] | null>('gf_tenants_v1', null);
+        if (Array.isArray(storedTenants)) {
+          const filtered = storedTenants.filter(
+            (t) =>
+              !matchesKhan(t.name) &&
+              !matchesKhan(t.subdomain) &&
+              !matchesKhan(t.customDomain),
+          );
+          if (!filtered.some((t) => toStoreSlugKey(t.name) === DEMO_STORE_KEY)) {
+            filtered.unshift(INITIAL_TENANTS[0]);
+          }
+          localStorage.setItem('gf_tenants_v1', JSON.stringify(filtered));
+        }
+
+        const storedWorkspaces = loadStored<Record<string, StoreWorkspaceSnapshot> | null>(
           STORE_WORKSPACES_STORAGE_KEY,
-          'gf_is_custom_store_v1',
-          'gf_onboarding_v1',
-          'gf_departments_v1',
-          'gf_categories_v1',
-          'gf_products_v2',
-          'gf_products_v1',
-          'gf_sheet_sync_v1',
-          'gf_banners_v1',
-          'gf_branding_v1',
-          'gf_coupons_v1',
-          'gf_shipping_v1',
-          'gf_orders_v1',
-          'gf_tenants_v1',
-          'gf_users_v1',
-          'gf_settings_v1',
-          'gf_auth_user_v1',
-        ].forEach((k) => localStorage.removeItem(k));
-        localStorage.setItem(markerKey, FRESH_BOOT_CONFIG.storeSlugKey);
+          null,
+        );
+        if (storedWorkspaces && typeof storedWorkspaces === 'object') {
+          let changed = false;
+          Object.keys(storedWorkspaces).forEach((k) => {
+            if (matchesKhan(k) || matchesKhan(storedWorkspaces[k]?.branding?.storeName)) {
+              delete storedWorkspaces[k];
+              changed = true;
+            }
+          });
+          if (changed) {
+            localStorage.setItem(STORE_WORKSPACES_STORAGE_KEY, JSON.stringify(storedWorkspaces));
+          }
+        }
+
+        const storedUsers = loadStored<PlatformUser[] | null>('gf_users_v1', null);
+        if (Array.isArray(storedUsers)) {
+          const filteredUsers = storedUsers.filter(
+            (u) => !matchesKhan(u.tenantStore) && !matchesKhan(u.email) && !matchesKhan(u.name),
+          );
+          localStorage.setItem('gf_users_v1', JSON.stringify(filteredUsers));
+        }
+
+        if (wasOnKhan) {
+          [
+            ACTIVE_STORE_STORAGE_KEY,
+            'gf_is_custom_store_v1',
+            'gf_onboarding_v1',
+            'gf_departments_v1',
+            'gf_categories_v1',
+            'gf_products_v2',
+            'gf_products_v1',
+            'gf_sheet_sync_v1',
+            'gf_banners_v1',
+            'gf_branding_v1',
+            'gf_coupons_v1',
+            'gf_shipping_v1',
+            'gf_orders_v1',
+          ].forEach((k) => localStorage.removeItem(k));
+        }
+
+        localStorage.setItem(restoreMarker, 'done');
       }
     } catch {
       // ignore storage failure
@@ -876,19 +956,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setFirebaseUser(fbUser);
       setFirebaseAuthReady(true);
       if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
-        void fetchAllTenantsForAdminFromFirestore()
-          .then((cloudTenants) => {
+        void (async () => {
+          try {
+            await cleanupStoreByKeywordInFirestore('khan');
+            const cloudTenants = await fetchAllTenantsForAdminFromFirestore();
             if (cloudTenants && cloudTenants.length > 0) {
               setTenants((prev) => {
                 const byId = new Map(prev.map((t) => [t.id, t]));
-                cloudTenants.forEach((ct) => byId.set(ct.id, ct));
+                cloudTenants
+                  .filter((ct) => !/khan/i.test(ct.name))
+                  .forEach((ct) => byId.set(ct.id, ct));
                 return Array.from(byId.values());
               });
             }
-          })
-          .catch((err) => {
+          } catch (err) {
             console.error('Admin tenant fetch error:', err);
-          });
+          }
+        })();
       }
     });
     return () => unsub();
@@ -1323,12 +1407,15 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         );
         const resolvedImg = item.imageUrl || defaultImageForCategory(item.category);
         if (existingIndex >= 0) {
-          updated += 1;
-          next[existingIndex] = {
+          const mergedItem: Product = {
             ...next[existingIndex],
             ...item,
             imageUrl: item.imageUrl || next[existingIndex].imageUrl || resolvedImg,
           };
+          if (hasSnapshotChanged(next[existingIndex], mergedItem)) {
+            updated += 1;
+            next[existingIndex] = mergedItem;
+          }
         } else {
           added += 1;
           next.push({
@@ -1338,6 +1425,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           });
         }
       });
+      if (!hasSnapshotChanged(prev, next)) {
+        return prev;
+      }
       return next;
     });
     logger.trackStateTransition('CATALOG', 'SHEET_PRODUCTS_UPSERTED', {
@@ -1355,6 +1445,153 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       autoSyncEnabled: config.autoSyncEnabled,
     });
   }, []);
+
+  const backgroundPullStateRef = useRef({
+    activeStoreKey,
+    firebaseUser,
+    sheetSyncConfig,
+    isPullInFlight: false,
+    lastPullCompletedAt: 0,
+  });
+  backgroundPullStateRef.current = {
+    ...backgroundPullStateRef.current,
+    activeStoreKey,
+    firebaseUser,
+    sheetSyncConfig,
+  };
+
+  // Silent 1-minute background pull across mobile, tablet, and desktop web without interrupting UI
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const runSilentBackgroundPull = async () => {
+      const state = backgroundPullStateRef.current;
+      const canPull = shouldRunBackgroundPull({
+        isOnline: navigator.onLine,
+        visibilityState: document.visibilityState,
+        isPullInFlight: state.isPullInFlight,
+        lastPullCompletedAt: state.lastPullCompletedAt,
+        now: Date.now(),
+      });
+      if (!canPull) return;
+
+      backgroundPullStateRef.current.isPullInFlight = true;
+      try {
+        // 1. Pull latest public storefront catalog, categories, banners, coupons, shipping & branding from Firestore
+        const pulled = await pullPublicStorefrontFromFirestore(state.activeStoreKey);
+        if (pulled) {
+          if (pulled.storeInfo.ownerUid) {
+            storeOwnerUidRef.current = pulled.storeInfo.ownerUid;
+          }
+          if (typeof pulled.storeInfo.isCustomStore === 'boolean') {
+            setIsCustomStore((prev) =>
+              prev === pulled.storeInfo.isCustomStore ? prev : pulled.storeInfo.isCustomStore!,
+            );
+          }
+          setBranding((prev) => {
+            const merged: StoreBranding = {
+              ...prev,
+              ...pulled.storeInfo.branding,
+              storeName: pulled.storeInfo.branding.storeName || prev.storeName,
+            };
+            return hasSnapshotChanged(prev, merged) ? merged : prev;
+          });
+          setDepartments((prev) =>
+            hasSnapshotChanged(prev, pulled.departments) ? pulled.departments : prev,
+          );
+          setCategories((prev) =>
+            hasSnapshotChanged(prev, pulled.categories) ? pulled.categories : prev,
+          );
+          setProducts((prev) =>
+            hasSnapshotChanged(prev, pulled.products) ? pulled.products : prev,
+          );
+          setBanners((prev) => (hasSnapshotChanged(prev, pulled.banners) ? pulled.banners : prev));
+          setCoupons((prev) => (hasSnapshotChanged(prev, pulled.coupons) ? pulled.coupons : prev));
+          setShippingMethods((prev) =>
+            hasSnapshotChanged(prev, pulled.shippingMethods) ? pulled.shippingMethods : prev,
+          );
+        }
+
+        // 2. Pull latest private orders & admin tenants silently when session is verified
+        const fbUser = backgroundPullStateRef.current.firebaseUser;
+        if (fbUser && fbUser.emailVerified) {
+          const pulledOrders = await pullStoreOrdersFromFirestore(
+            state.activeStoreKey,
+            storeOwnerUidRef.current || fbUser.uid,
+          );
+          if (pulledOrders) {
+            setOrders((prev) => (hasSnapshotChanged(prev, pulledOrders) ? pulledOrders : prev));
+          }
+          if (fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+            const cloudTenants = await fetchAllTenantsForAdminFromFirestore();
+            if (cloudTenants && cloudTenants.length > 0) {
+              setTenants((prev) => {
+                const byId = new Map(prev.map((t) => [t.id, t]));
+                cloudTenants.forEach((ct) => byId.set(ct.id, ct));
+                const nextList = Array.from(byId.values());
+                return hasSnapshotChanged(prev, nextList) ? nextList : prev;
+              });
+            }
+          }
+        }
+
+        // 3. Pull linked Google Sheet backend catalog silently if Auto-Sync is enabled
+        const sheetCfg = backgroundPullStateRef.current.sheetSyncConfig;
+        if (sheetCfg.autoSyncEnabled && sheetCfg.sheetUrl.trim()) {
+          try {
+            const res = await fetch('/api/sync-google-sheet', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({ sheetUrl: sheetCfg.sheetUrl.trim() }),
+            });
+            if (res.ok) {
+              const data = (await res.json()) as {
+                products?: Omit<Product, 'id'>[];
+                syncedAt?: string;
+              };
+              if (Array.isArray(data.products) && data.products.length > 0) {
+                const { added, updated } = upsertProductsFromSheet(data.products);
+                if (added > 0 || updated > 0) {
+                  setSheetSyncConfig((prev) => ({
+                    ...prev,
+                    lastSyncedAt: data.syncedAt || new Date().toLocaleTimeString(),
+                    lastSyncSummary: `Auto-pulled ${data.products!.length} rows (${added} new, ${updated} updated)`,
+                  }));
+                }
+              }
+            }
+          } catch {
+            // Silent ignore so transient backend/offline blips never disturb active users
+          }
+        }
+      } catch {
+        // Silent ignore during background refresh
+      } finally {
+        backgroundPullStateRef.current.isPullInFlight = false;
+        backgroundPullStateRef.current.lastPullCompletedAt = Date.now();
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void runSilentBackgroundPull();
+    }, BACKEND_AUTO_SYNC_INTERVAL_MS);
+
+    const handleVisibilityOrOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void runSilentBackgroundPull();
+      }
+    };
+
+    window.addEventListener('online', handleVisibilityOrOnline);
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+    };
+  }, [upsertProductsFromSheet]);
 
   const addBanner = useCallback(
     (banner: Omit<SlideBanner, 'id'>) => {
@@ -1876,7 +2113,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       const targetKey = toStoreSlugKey(target.name);
       const remainingTenants = tenants.filter((t) => t.id !== id);
       setTenants(remainingTenants);
-      runCloudSync(() => deleteTenantFromFirestore(id));
+      runCloudSync(() => deleteTenantFromFirestore(id, target.customDomain));
 
       if (activeStoreKey === targetKey) {
         const nextTenant = remainingTenants[0];
@@ -1922,6 +2159,59 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     },
     [tenants, activeStoreKey, applyWorkspaceSnapshot, runCloudSync],
+  );
+
+  const restoreDailyEssentialsStore = useCallback(
+    (targetRoute?: AppRoute) => {
+      const demoSnapshot = buildDemoStoreWorkspace();
+      setTenants((prev) => {
+        const withoutKhan = prev.filter(
+          (t) => !/khan/i.test(t.name) && !/khan/i.test(t.subdomain),
+        );
+        if (withoutKhan.some((t) => toStoreSlugKey(t.name) === DEMO_STORE_KEY)) {
+          return withoutKhan;
+        }
+        return [INITIAL_TENANTS[0], ...withoutKhan];
+      });
+      setUsers((prev) =>
+        prev.filter((u) => !/khan/i.test(u.tenantStore) && !/khan/i.test(u.email)),
+      );
+      applyWorkspaceSnapshot(DEMO_STORE_KEY, demoSnapshot);
+
+      try {
+        const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
+          STORE_WORKSPACES_STORAGE_KEY,
+          {},
+        );
+        Object.keys(workspaces).forEach((k) => {
+          if (/khan/i.test(k) || /khan/i.test(workspaces[k]?.branding?.storeName || '')) {
+            delete workspaces[k];
+          }
+        });
+        workspaces[DEMO_STORE_KEY] = demoSnapshot;
+        localStorage.setItem(STORE_WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces));
+      } catch {
+        // ignore storage errors
+      }
+
+      if (isFirebaseVerifiedSession()) {
+        void (async () => {
+          try {
+            await cleanupStoreByKeywordInFirestore('khan');
+            await syncStoreBrandingToFirestore(DEMO_STORE_KEY, demoSnapshot.branding, false);
+            await syncTenantToFirestore(INITIAL_TENANTS[0], DEMO_STORE_KEY);
+          } catch {
+            // non-blocking cloud restore
+          }
+        })();
+      }
+
+      if (targetRoute) {
+        navigate(targetRoute);
+      }
+      showToast('Restored Daily Essentials store');
+    },
+    [applyWorkspaceSnapshot, navigate, showToast],
   );
 
   const addPlan = useCallback((plan: Omit<SubscriptionPlan, 'id'>) => {
@@ -2586,6 +2876,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         activeStoreKey,
         isCustomStore,
         switchStoreWorkspace,
+        restoreDailyEssentialsStore,
         onboardingSteps,
         toggleOnboardingStep,
         departments,

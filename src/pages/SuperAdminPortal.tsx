@@ -22,6 +22,8 @@ export function SuperAdminPortal() {
     toggleTenantStatus,
     deleteTenant,
     switchStoreWorkspace,
+    restoreDailyEssentialsStore,
+    isFreshStoreMode,
     systemSettings,
     plans,
     addPlan,
@@ -478,6 +480,19 @@ export function SuperAdminPortal() {
                   </button>
                 ))}
               </div>
+
+              {!isFreshStoreMode && (
+                <button
+                  type="button"
+                  onClick={() => restoreDailyEssentialsStore()}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                    restart_alt
+                  </span>
+                  <span>Restore Daily Essentials</span>
+                </button>
+              )}
 
               <button
                 type="button"

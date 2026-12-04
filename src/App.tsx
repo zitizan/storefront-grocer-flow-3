@@ -1,5 +1,5 @@
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { OfflineIndicator } from './components/PWAInstallButton';
+import { AutoPWAInstallPrompt, OfflineIndicator } from './components/PWAInstallButton';
 import { AppStateProvider, useAppState } from './context/AppStateContext';
 import { AnalyticsReports } from './pages/AnalyticsReports';
 import { LoginPage } from './pages/LoginPage';
@@ -70,6 +70,7 @@ export default function App() {
     <ErrorBoundary>
       <AppStateProvider>
         <OfflineIndicator />
+        <AutoPWAInstallPrompt />
         <AppRouter />
       </AppStateProvider>
     </ErrorBoundary>

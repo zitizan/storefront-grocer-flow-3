@@ -313,14 +313,7 @@ export function MerchantDashboard() {
     [sheetUrlInput, sheetSyncConfig, upsertProductsFromSheet, saveSheetSyncConfig, showToast],
   );
 
-  // Automatic 60-second background polling when Auto-Sync is enabled
-  useEffect(() => {
-    if (!sheetSyncConfig.autoSyncEnabled) return;
-    const timer = window.setInterval(() => {
-      void handleSyncGoogleSheet(true);
-    }, 60000);
-    return () => window.clearInterval(timer);
-  }, [sheetSyncConfig.autoSyncEnabled, handleSyncGoogleSheet]);
+  // Background 60-second Google Sheet & Firestore pull now runs silently at app root without flickering UI spinner
 
   const handleProductImageFileSelect = (file: File, onLoaded: (dataUrl: string) => void) => {
     const reader = new FileReader();

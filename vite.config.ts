@@ -13,9 +13,9 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['favicon.ico', 'icon.svg', 'apple-touch-icon.png'],
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
         workbox: {
@@ -26,6 +26,40 @@ export default defineConfig(() => {
           skipWaiting: true,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
+          runtimeCaching: [
+            {
+              urlPattern: /\/api\/(?:sync-google-sheet|google-sheet-demo\.csv|domains\/.*|google-sheets\/.*)/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
         },
         manifest: {
           id: '/',
@@ -36,9 +70,9 @@ export default defineConfig(() => {
           theme_color: '#006948',
           background_color: '#F5FBF5',
           display: 'standalone',
-          orientation: 'portrait-primary',
+          orientation: 'any',
           scope: '/',
-          start_url: '/store',
+          start_url: '/',
           icons: [
             {
               src: '/pwa-192x192.png',

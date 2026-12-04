@@ -1460,9 +1460,31 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: [
+        {
+          name: 'disable-vite-client-ws-when-hmr-off',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.includes('vite/dist/client/client.mjs')) {
+              const startMarker = 'const transport = normalizeModuleRunnerTransport(';
+              const endMarker = 'let willUnload = false;';
+              const startIdx = code.indexOf(startMarker);
+              const endIdx = code.indexOf(endMarker, startIdx);
+              if (startIdx !== -1 && endIdx !== -1) {
+                return (
+                  code.slice(0, startIdx) +
+                  'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });\n' +
+                  code.slice(endIdx)
+                );
+              }
+            }
+          },
+        },
+      ],
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         watch: null,
       },
       appType: 'spa',
