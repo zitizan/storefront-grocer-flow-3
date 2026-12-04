@@ -1,0 +1,6 @@
+{
+  "name": "GrocerFlow",
+  "description": "White-label WhatsApp grocery store builder with multi-tenant Super Admin, Merchant Catalog CMS, and Real-Time Order Manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,561 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Time Order Manager — GrocerFlow</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="35eff4af8b3e6fe4===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#006948',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#00855D',
+        'light-on-primary-container': '#F5FFF7',
+        'light-secondary': '#3E6753',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#C0EDD3',
+        'light-on-secondary-container': '#133B29',
+        'light-tertiary': '#9B3E3B',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#BA5551',
+        'light-on-tertiary-container': '#FFFBFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F5FBF5',
+        'light-on-background': '#171D19',
+        'light-surface': '#F5FBF5',
+        'light-surface-dim': '#D5DCD6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#EFF5EF',
+        'light-surface-container': '#E9EFE9',
+        'light-surface-container-high': '#E4EAE4',
+        'light-surface-container-highest': '#DEE4DE',
+        'light-on-surface': '#171D19',
+        'light-surface-variant': '#D8E6DC',
+        'light-on-surface-variant': '#3D4A42',
+        'light-outline': '#6D7A72',
+        'light-outline-variant': '#BCCAC0',
+        'light-inverse-surface': '#2C322E',
+        'light-inverse-on-surface': '#ECF2EC',
+        'light-inverse-primary': '#68DBA9',
+        'dark-primary': '#68DBA9',
+        'dark-on-primary': '#003825',
+        'dark-primary-container': '#25A475',
+        'dark-on-primary-container': '#002114',
+        'dark-secondary': '#A4D0B8',
+        'dark-on-secondary': '#0C3726',
+        'dark-secondary-container': '#28513E',
+        'dark-on-secondary-container': '#C0EDD3',
+        'dark-tertiary': '#FFB3AE',
+        'dark-on-tertiary': '#601214',
+        'dark-tertiary-container': '#DD706B',
+        'dark-on-tertiary-container': '#420004',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0F1511',
+        'dark-on-background': '#DEE4DE',
+        'dark-surface': '#0F1511',
+        'dark-surface-dim': '#0F1511',
+        'dark-surface-bright': '#343B37',
+        'dark-surface-container-lowest': '#0A0F0C',
+        'dark-surface-container-low': '#171D19',
+        'dark-surface-container': '#1B211D',
+        'dark-surface-container-high': '#252B28',
+        'dark-surface-container-highest': '#303632',
+        'dark-on-surface': '#DEE4DE',
+        'dark-surface-variant': '#3D4A42',
+        'dark-on-surface-variant': '#BCCAC0',
+        'dark-outline': '#87948B',
+        'dark-outline-variant': '#3D4A42',
+        'dark-inverse-surface': '#DEE4DE',
+        'dark-inverse-on-surface': '#2C322E',
+        'dark-inverse-primary': '#006C4A',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Red Hat Text"', 'sans-serif'],
+        'headline': ['"Red Hat Text"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Mono:wght@400;500;600&amp;family=Red+Hat+Text:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+
+  <div class="min-h-screen flex flex-col lg:flex-row">
+
+    <!-- Left Navigation Sidebar (Merchant Shell) -->
+    <aside class="w-full lg:w-64 shrink-0 min-h-0 lg:min-h-screen bg-light-surface-container-low dark:bg-dark-surface-container-low border-b lg:border-b-0 lg:border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between">
+      <div class="p-gutter-lg flex flex-col gap-gutter-lg">
+        <!-- Store Brand Mark -->
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm">
+            <div class="w-9 h-9 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-title-lg" aria-hidden="true">shopping_basket</span>
+            </div>
+            <div class="flex flex-col">
+              <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface leading-tight">Daily Essentials</span>
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary dark:text-dark-primary">Merchant Portal</span>
+            </div>
+          </div>
+          <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Storefront live" class="inline-block w-2 h-2 rounded-full bg-success"></span>
+        </div>
+
+        <!-- Primary Navigation -->
+        <nav aria-label="Merchant navigation" class="flex flex-col gap-gutter-xs">
+          <a href="../merchant-dashboard/MerchantDashboard.html" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container text-left transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">inventory_2</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Catalog &amp; Banners</span>
+          </a>
+
+          <a href="../order-manager/OrderManager.html" aria-current="page" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container text-left transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">view_kanban</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Order Manager</span>
+          </a>
+
+          <div class="pt-gutter-md mt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+            <span data-design-text-token="label-md" class="px-gutter-md font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Platform Admin</span>
+          </div>
+
+          <a href="../super-admin-portal/SuperAdminPortal.html" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container text-left transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">admin_panel_settings</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Super Admin Portal</span>
+          </a>
+        </nav>
+
+        <!-- Storefront Quick Info -->
+        <div class="p-gutter-md rounded bg-light-surface-container dark:bg-dark-surface-container flex flex-col gap-gutter-xs">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Storefront PWA</span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">store.dailyessentials.com</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary dark:text-dark-primary">WhatsApp Checkout Active</span>
+        </div>
+      </div>
+
+      <!-- Sidebar Footer: Merchant Identity & Direct Log Out -->
+      <div class="p-gutter-lg border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm">
+          <div class="w-9 h-9 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container flex items-center justify-center shrink-0">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">TM</span>
+          </div>
+          <div class="flex flex-col min-w-0">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Tariq Mansour</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">MERCHANT</span>
+          </div>
+        </div>
+
+        <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" onclick="showToast(&#39;Signed out of Merchant session&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">logout</span>
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Log Out</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="flex-1 flex flex-col min-w-0">
+
+      <!-- Sticky Top Header -->
+      <header class="sticky top-0 z-20 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant px-page-margin py-gutter-md flex items-center justify-between gap-gutter-md">
+        <div class="flex flex-col">
+          <h1 data-design-text-token="title-lg" class="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">Real-Time Order Manager</h1>
+          <p data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Incoming WhatsApp grocery orders, Kanban pipeline &amp; customer chat</p>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <!-- Dual Theme Engine Switcher -->
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" id="theme-toggle-btn" aria-label="Toggle dark or light mode" class="inline-flex items-center justify-center w-9 h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary transition-colors duration-state-change ease-state-change">
+            <span id="theme-icon" class="material-symbols-outlined text-title-lg" aria-hidden="true">dark_mode</span>
+          </button>
+
+          <!-- Header Log Out -->
+          <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" onclick="showToast(&#39;Signed out of Merchant session&#39;)" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">logout</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Log Out</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Content Area -->
+      <main class="flex-1 p-page-margin pb-24 flex flex-col gap-gutter-lg max-w-7xl w-full mx-auto">
+
+        <!-- Filter & View Mode Toolbar -->
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-md">
+          <div class="inline-flex flex-wrap rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-xs gap-gutter-xs" role="group" aria-label="Filter orders by status">
+            <button type="button" data-order-filter="ALL" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md">ALL</button>
+            <button type="button" data-order-filter="PENDING_WHATSAPP" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">PENDING_WHATSAPP</button>
+            <button type="button" data-order-filter="CONFIRMED" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">CONFIRMED</button>
+            <button type="button" data-order-filter="OUT_FOR_DELIVERY" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">OUT_FOR_DELIVERY</button>
+            <button type="button" data-order-filter="DELIVERED" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">DELIVERED</button>
+            <button type="button" data-order-filter="CANCELLED" class="order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">CANCELLED</button>
+          </div>
+
+          <div class="inline-flex rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-xs gap-gutter-xs self-start" role="group" aria-label="Switch order view">
+            <button type="button" data-view-mode="kanban" class="view-mode-btn px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md">Kanban</button>
+            <button type="button" data-view-mode="table" class="view-mode-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-md">Table</button>
+          </div>
+        </div>
+
+        <!-- Kanban + Inspector Split -->
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-lg items-start">
+
+          <!-- Left 8 Cols: Kanban Pipeline (or Table) -->
+          <div class="xl:col-span-8 flex flex-col gap-gutter-md">
+
+            <!-- Kanban Pipeline View -->
+            <div id="view-kanban" class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+
+              <!-- Column 1: PENDING_WHATSAPP -->
+              <section class="bg-light-surface-container-low dark:bg-dark-surface-container rounded-md p-gutter-md flex flex-col gap-gutter-sm" data-col-status="PENDING_WHATSAPP">
+                <header class="flex items-center justify-between gap-gutter-sm">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-warning">PENDING_WHATSAPP</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums px-gutter-sm py-gutter-xs rounded-full bg-warning-container text-on-warning-container">2</span>
+                </header>
+
+                <article onclick="selectOrder(&#39;#ORD-7824&#39;, &#39;Layla Al-Harbi&#39;, &#39;+971 50 482 1190&#39;, &#39;PENDING_WHATSAPP&#39;, &#39;$42.50&#39;, &#39;Villa 14, Al Wasl Rd&#39;)" class="cursor-pointer bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-primary dark:border-dark-primary rounded p-gutter-md flex flex-col gap-gutter-sm">
+                  <div class="flex items-center justify-between gap-gutter-sm">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">#ORD-7824</span>
+                    <span data-design-text-token="title-md" class="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$42.50</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Layla Al-Harbi</span>
+                    <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">4 items · WhatsApp</span>
+                  </div>
+                  <button type="button" onclick="event.stopPropagation(); showToast(&#39;Opening WhatsApp chat with Layla Al-Harbi&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat</span>
+                    <span>Chat with Customer</span>
+                  </button>
+                </article>
+
+                <article onclick="selectOrder(&#39;#ORD-7823&#39;, &#39;Marcus Vance&#39;, &#39;+1 415 890 3312&#39;, &#39;PENDING_WHATSAPP&#39;, &#39;$29.00&#39;, &#39;742 Evergreen Terrace&#39;)" class="cursor-pointer bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded p-gutter-md flex flex-col gap-gutter-sm hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change">
+                  <div class="flex items-center justify-between gap-gutter-sm">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">#ORD-7823</span>
+                    <span data-design-text-token="title-md" class="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$29.00</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Marcus Vance</span>
+                    <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">2 items · COD</span>
+                  </div>
+                  <button type="button" onclick="event.stopPropagation(); showToast(&#39;Opening WhatsApp chat with Marcus Vance&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat</span>
+                    <span>Chat with Customer</span>
+                  </button>
+                </article>
+              </section>
+
+              <!-- Column 2: CONFIRMED -->
+              <section class="bg-light-surface-container-low dark:bg-dark-surface-container rounded-md p-gutter-md flex flex-col gap-gutter-sm" data-col-status="CONFIRMED">
+                <header class="flex items-center justify-between gap-gutter-sm">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">CONFIRMED</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums px-gutter-sm py-gutter-xs rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">1</span>
+                </header>
+
+                <article onclick="selectOrder(&#39;#ORD-7821&#39;, &#39;Priya Nair&#39;, &#39;+971 55 219 8840&#39;, &#39;CONFIRMED&#39;, &#39;$64.80&#39;, &#39;Apt 902, Marina Tower&#39;)" class="cursor-pointer bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded p-gutter-md flex flex-col gap-gutter-sm hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change">
+                  <div class="flex items-center justify-between gap-gutter-sm">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">#ORD-7821</span>
+                    <span data-design-text-token="title-md" class="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$64.80</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Priya Nair</span>
+                    <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">7 items · WhatsApp</span>
+                  </div>
+                  <button type="button" onclick="event.stopPropagation(); showToast(&#39;Opening WhatsApp chat with Priya Nair&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat</span>
+                    <span>Chat with Customer</span>
+                  </button>
+                </article>
+              </section>
+
+              <!-- Column 3: OUT_FOR_DELIVERY -->
+              <section class="bg-light-surface-container-low dark:bg-dark-surface-container rounded-md p-gutter-md flex flex-col gap-gutter-sm" data-col-status="OUT_FOR_DELIVERY">
+                <header class="flex items-center justify-between gap-gutter-sm">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">OUT_FOR_DELIVERY</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface">1</span>
+                </header>
+
+                <article onclick="selectOrder(&#39;#ORD-7819&#39;, &#39;Daniel Okafor&#39;, &#39;+44 7700 900123&#39;, &#39;OUT_FOR_DELIVERY&#39;, &#39;$51.20&#39;, &#39;22 Baker St, Flat 4&#39;)" class="cursor-pointer bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded p-gutter-md flex flex-col gap-gutter-sm hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change">
+                  <div class="flex items-center justify-between gap-gutter-sm">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">#ORD-7819</span>
+                    <span data-design-text-token="title-md" class="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$51.20</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Daniel Okafor</span>
+                    <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">5 items · WhatsApp</span>
+                  </div>
+                  <button type="button" onclick="event.stopPropagation(); showToast(&#39;Opening WhatsApp chat with Daniel Okafor&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat</span>
+                    <span>Chat with Customer</span>
+                  </button>
+                </article>
+              </section>
+
+              <!-- Column 4: DELIVERED -->
+              <section class="bg-light-surface-container-low dark:bg-dark-surface-container rounded-md p-gutter-md flex flex-col gap-gutter-sm" data-col-status="DELIVERED">
+                <header class="flex items-center justify-between gap-gutter-sm">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-success">DELIVERED</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container">1</span>
+                </header>
+
+                <article onclick="selectOrder(&#39;#ORD-7815&#39;, &#39;Sara Haddad&#39;, &#39;+971 52 901 4421&#39;, &#39;DELIVERED&#39;, &#39;$37.90&#39;, &#39;Jumeirah 1, St 8&#39;)" class="cursor-pointer bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded p-gutter-md flex flex-col gap-gutter-sm hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-state-change">
+                  <div class="flex items-center justify-between gap-gutter-sm">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">#ORD-7815</span>
+                    <span data-design-text-token="title-md" class="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$37.90</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Sara Haddad</span>
+                    <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">3 items · Stripe</span>
+                  </div>
+                  <button type="button" onclick="event.stopPropagation(); showToast(&#39;Opening WhatsApp chat with Sara Haddad&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">chat</span>
+                    <span>Chat with Customer</span>
+                  </button>
+                </article>
+              </section>
+
+            </div>
+
+            <!-- Compact Table View (Hidden by Default) -->
+            <div id="view-table" data-component-id="table-standard" data-component-type="table" data-component-variant="standard" class="hidden bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-light-surface-container-low dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant">
+                  <tr>
+                    <th scope="col" class="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Order</span></th>
+                    <th scope="col" class="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Customer</span></th>
+                    <th scope="col" class="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Total</span></th>
+                    <th scope="col" class="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"><span data-design-text-token="label-md" class="font-label text-label-md">Status</span></th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  <tr class="cursor-pointer hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container" onclick="selectOrder(&#39;#ORD-7824&#39;, &#39;Layla Al-Harbi&#39;, &#39;+971 50 482 1190&#39;, &#39;PENDING_WHATSAPP&#39;, &#39;$42.50&#39;, &#39;Villa 14, Al Wasl Rd&#39;)">
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm">#ORD-7824</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="body-md" class="font-body text-body-md">Layla Al-Harbi</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="body-md" class="font-body text-body-md tabular-nums">$42.50</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-warning">PENDING_WHATSAPP</span></td>
+                  </tr>
+                  <tr class="cursor-pointer hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container" onclick="selectOrder(&#39;#ORD-7821&#39;, &#39;Priya Nair&#39;, &#39;+971 55 219 8840&#39;, &#39;CONFIRMED&#39;, &#39;$64.80&#39;, &#39;Apt 902, Marina Tower&#39;)">
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm">#ORD-7821</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="body-md" class="font-body text-body-md">Priya Nair</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="body-md" class="font-body text-body-md tabular-nums">$64.80</span></td>
+                    <td class="px-gutter-md py-gutter-md"><span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">CONFIRMED</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+          </div>
+
+          <!-- Right 4 Cols: Order Details Inspector -->
+          <aside class="xl:col-span-4 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md">
+            <header class="flex flex-col gap-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md">
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <span id="insp-order-no" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">#ORD-7824</span>
+                <span id="insp-status" data-design-text-token="mono-sm" class="font-mono text-mono-sm px-gutter-sm py-gutter-xs rounded-full bg-warning-container text-on-warning-container">PENDING_WHATSAPP</span>
+              </div>
+              <h2 id="insp-customer" data-design-text-token="title-lg" class="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">Layla Al-Harbi</h2>
+              <p id="insp-phone" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">+971 50 482 1190</p>
+            </header>
+
+            <div class="flex flex-col gap-gutter-xs">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Delivery Address</span>
+              <p id="insp-address" data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Villa 14, Al Wasl Rd</p>
+            </div>
+
+            <!-- Line-by-Line Item Summary -->
+            <div class="flex flex-col gap-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-md">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Order Line Items</span>
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Organic Hass Avocados (1 kg × 2)</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$18.00</span>
+              </div>
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Pasture-Raised Eggs (Pack of 12 × 2)</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$14.00</span>
+              </div>
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Artisan Sourdough Loaf (900g × 1)</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$10.50</span>
+              </div>
+            </div>
+
+            <div class="flex flex-col gap-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant pt-gutter-md">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Delivery Fee</span>
+                <span data-design-text-token="label-md" class="font-label text-label-md text-success">FREE</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Final Total</span>
+                <span id="insp-total" data-design-text-token="headline-md" class="font-headline text-headline-md tabular-nums text-light-on-surface dark:text-dark-on-surface">$42.50</span>
+              </div>
+            </div>
+
+            <div class="flex flex-col gap-gutter-sm pt-gutter-sm">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" onclick="showToast(&#39;Order status updated to CONFIRMED&#39;)" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 font-label text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Confirm Order</span>
+              </button>
+
+              <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" onclick="showToast(&#39;Opening WhatsApp chat for &#39; + document.getElementById(&#39;insp-order-no&#39;).textContent)" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-lg transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">chat</span>
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Chat with Customer</span>
+              </button>
+            </div>
+          </aside>
+
+        </div>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" role="status" aria-live="polite" class="hidden fixed bottom-6 right-6 z-50 px-gutter-md py-gutter-sm rounded-md bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface font-label text-label-lg"></div>
+
+  <script>
+    (function () {
+      const html = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle-btn');
+      const themeIcon = document.getElementById('theme-icon');
+
+      try {
+        if (localStorage.getItem('grocerflow-theme') === 'dark') {
+          html.classList.add('dark');
+          themeIcon.textContent = 'light_mode';
+        }
+      } catch (e) {}
+
+      themeBtn.addEventListener('click', function () {
+        const isDark = html.classList.toggle('dark');
+        themeIcon.textContent = isDark ? 'light_mode' : 'dark_mode';
+        try {
+          localStorage.setItem('grocerflow-theme', isDark ? 'dark' : 'light');
+        } catch (e) {}
+      });
+
+      // Kanban / Table View Toggle
+      const viewBtns = document.querySelectorAll('.view-mode-btn');
+      const kanbanEl = document.getElementById('view-kanban');
+      const tableEl = document.getElementById('view-table');
+      viewBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const mode = btn.getAttribute('data-view-mode');
+          viewBtns.forEach(function (b) {
+            const active = b.getAttribute('data-view-mode') === mode;
+            b.className = active
+              ? 'view-mode-btn px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md'
+              : 'view-mode-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-md';
+          });
+          if (mode === 'kanban') {
+            kanbanEl.classList.remove('hidden');
+            tableEl.classList.add('hidden');
+          } else {
+            kanbanEl.classList.add('hidden');
+            tableEl.classList.remove('hidden');
+          }
+        });
+      });
+
+      // Status Filter
+      const filterBtns = document.querySelectorAll('.order-filter-btn');
+      filterBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const status = btn.getAttribute('data-order-filter');
+          filterBtns.forEach(function (b) {
+            const active = b.getAttribute('data-order-filter') === status;
+            b.className = active
+              ? 'order-filter-btn px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-md'
+              : 'order-filter-btn px-gutter-sm py-gutter-xs rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm';
+          });
+          document.querySelectorAll('[data-col-status]').forEach(function (col) {
+            col.classList.toggle('hidden', status !== 'ALL' && col.getAttribute('data-col-status') !== status);
+          });
+        });
+      });
+    })();
+
+    function selectOrder(orderNo, customer, phone, status, total, address) {
+      document.getElementById('insp-order-no').textContent = orderNo;
+      document.getElementById('insp-customer').textContent = customer;
+      document.getElementById('insp-phone').textContent = phone;
+      document.getElementById('insp-status').textContent = status;
+      document.getElementById('insp-total').textContent = total;
+      document.getElementById('insp-address').textContent = address;
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('hidden');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(function () {
+        toast.classList.add('hidden');
+      }, 2600);
+    }
+  </script>
+
+
+</body></html>
