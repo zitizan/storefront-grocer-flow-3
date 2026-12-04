@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "AdminProfile": {
+      "title": "AdminProfile",
+      "description": "Authorized Super Admin identity record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "PlatformUser": {
+      "title": "PlatformUser",
+      "description": "Private user account and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "MERCHANT", "STAFF"] },
+        "tenantStore": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "tenantStore", "status", "createdAt", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "SaaS grocery tenant store metadata and custom domain status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subdomain": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "customDomain": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "customDomainStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING_DNS", "CONNECTED"] },
+        "plan": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "subdomain", "customDomain", "plan", "status", "createdAt", "updatedAt"]
+    },
+    "DomainBinding": {
+      "title": "DomainBinding",
+      "description": "Public domain-to-store routing lookup record without PII.",
+      "type": "object",
+      "properties": {
+        "domainKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customDomain": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["domainKey", "customDomain", "storeId", "storeName", "ownerUid", "isPublic", "updatedAt"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Public storefront brand identity, colors, logos, and business settings.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "customDomain": { "type": "string", "maxLength": 253 },
+        "customDomainStatus": { "type": "string", "enum": ["NOT_CONFIGURED", "PENDING_DNS", "CONNECTED"] },
+        "primaryColorLight": { "type": "string", "maxLength": 16 },
+        "primaryColorDark": { "type": "string", "maxLength": 16 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "lightLogoUrl": { "type": "string", "maxLength": 2000 },
+        "darkLogoUrl": { "type": "string", "maxLength": 2000 },
+        "faviconUrl": { "type": "string", "maxLength": 2000 },
+        "appIconUrl": { "type": "string", "maxLength": 2000 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "secondaryPhone": { "type": "string", "maxLength": 40 },
+        "storeEmail": { "type": "string", "maxLength": 160 },
+        "storeAddress": { "type": "string", "maxLength": 240 },
+        "openingHours": { "type": "string", "maxLength": 120 },
+        "currencyCode": { "type": "string", "maxLength": 12 },
+        "instagramUrl": { "type": "string", "maxLength": 160 },
+        "freeDeliveryThreshold": { "type": "string", "maxLength": 60 },
+        "orderTemplate": { "type": "string", "maxLength": 600 },
+        "isCustomStore": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "ownerUid", "storeName", "isPublic", "createdAt", "updatedAt"]
+    },
+    "CatalogDepartment": {
+      "title": "CatalogDepartment",
+      "description": "Storefront aisle department header.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "badge": { "type": "string", "maxLength": 40 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "title", "isPublic", "createdAt", "updatedAt"]
+    },
+    "CatalogCategory": {
+      "title": "CatalogCategory",
+      "description": "Storefront category with subcategories.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "subcategories": { "type": "array", "maxLength": 30 },
+        "active": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "name", "department", "subcategories", "active", "isPublic", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Grocery product catalog item with pricing, variants, and stock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subcategory": { "type": "string", "maxLength": 100 },
+        "variants": { "type": "array", "maxLength": 15 },
+        "basePrice": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "oldPrice": { "type": "string", "maxLength": 40 },
+        "badge": { "type": "string", "maxLength": 40 },
+        "stock": { "type": "number" },
+        "available": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 800 },
+        "origin": { "type": "string", "maxLength": 160 },
+        "nutritionNote": { "type": "string", "maxLength": 200 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "name", "sku", "category", "variants", "basePrice", "stock", "available", "description", "isPublic", "createdAt", "updatedAt"]
+    },
+    "SlideBanner": {
+      "title": "SlideBanner",
+      "description": "Hero carousel banner for a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tag": { "type": "string", "maxLength": 60 },
+        "cta": { "type": "string", "maxLength": 200 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "active": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "title", "tag", "cta", "active", "isPublic", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional coupon code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 200 },
+        "active": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "code", "description", "active", "isPublic", "createdAt", "updatedAt"]
+    },
+    "ShippingMethod": {
+      "title": "ShippingMethod",
+      "description": "Delivery zone or pickup shipping method.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "regionNote": { "type": "string", "maxLength": 160 },
+        "rate": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "isFree": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerUid", "name", "regionNote", "rate", "isFree", "isPublic", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Private customer order with contact and delivery PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customer": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["PENDING_WHATSAPP", "CONFIRMED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"] },
+        "total": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "itemsCount": { "type": "number" },
+        "channel": { "type": "string", "enum": ["WhatsApp", "COD", "Stripe"] },
+        "deliveryFee": { "type": "string", "maxLength": 40 },
+        "itemsSummary": { "type": "string", "maxLength": 2000 },
+        "timestamp": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "storeOwnerUid", "customerUid", "orderNo", "customer", "phone", "status", "total", "address", "itemsCount", "channel", "deliveryFee", "timestamp", "createdAt", "updatedAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global SaaS platform configuration restricted to Super Admins.",
+      "type": "object",
+      "properties": {
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rootDomain": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "cnameTarget": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "defaultLanguage": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platformName", "rootDomain", "cnameTarget", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Super Admin UID registry."
+    },
+    "/platformUsers/{userUid}": {
+      "schema": { "$ref": "#/entities/PlatformUser" },
+      "description": "Private platform user accounts and roles."
+    },
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Provisioned tenant stores managed by Super Admin."
+    },
+    "/domainBindings/{domainKey}": {
+      "schema": { "$ref": "#/entities/DomainBinding" },
+      "description": "Public domain-to-store routing index."
+    },
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Storefront configuration and branding."
+    },
+    "/stores/{storeId}/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/CatalogDepartment" },
+      "description": "Store catalog departments."
+    },
+    "/stores/{storeId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CatalogCategory" },
+      "description": "Store catalog categories and subcategories."
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store product items."
+    },
+    "/stores/{storeId}/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/SlideBanner" },
+      "description": "Store promotional hero banners."
+    },
+    "/stores/{storeId}/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Store discount codes."
+    },
+    "/stores/{storeId}/shippingMethods/{methodId}": {
+      "schema": { "$ref": "#/entities/ShippingMethod" },
+      "description": "Store shipping and pickup options."
+    },
+    "/stores/{storeId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Private customer orders for a store."
+    },
+    "/systemSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Platform-wide configuration settings."
+    }
+  }
+}

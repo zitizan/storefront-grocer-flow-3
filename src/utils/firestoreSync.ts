@@ -1,0 +1,803 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import type {
+  CatalogCategory,
+  CatalogDepartment,
+  Coupon,
+  Order,
+  OrderStatus,
+  PlatformUser,
+  Product,
+  ShippingMethod,
+  SlideBanner,
+  StoreBranding,
+  SystemSettingsState,
+  Tenant,
+} from '../types';
+import {
+  buildBannerCreatePayload,
+  buildBannerUpdateFields,
+  buildCategoryCreatePayload,
+  buildCategoryUpdateFields,
+  buildCouponCreatePayload,
+  buildCouponUpdateFields,
+  buildDepartmentCreatePayload,
+  buildDepartmentUpdateFields,
+  buildDomainBindingPayload,
+  buildOrderCreatePayload,
+  buildPlatformUserPayload,
+  buildProductCreatePayload,
+  buildProductUpdateFields,
+  buildShippingMethodCreatePayload,
+  buildShippingMethodUpdateFields,
+  buildStoreCreatePayload,
+  buildStoreUpdateFields,
+  buildSystemSettingsPayload,
+  buildTenantCreatePayload,
+  buildTenantUpdateFields,
+  sanitizeDocId,
+  toDomainBindingKey,
+} from './firestorePayloads';
+import { cleanDomainForEnv } from './freshStoreConfig';
+
+const BOOTSTRAP_ADMIN_EMAIL = 'murshid.lk@gmail.com';
+
+export function isFirebaseVerifiedSession(): boolean {
+  return Boolean(auth.currentUser && auth.currentUser.emailVerified);
+}
+
+export function isFirebaseBootstrappedAdmin(): boolean {
+  return Boolean(
+    isFirebaseVerifiedSession() &&
+      auth.currentUser?.email?.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL,
+  );
+}
+
+export async function resolveStoreIdByDomainFromFirestore(
+  domain: string,
+): Promise<{ storeId: string; storeName: string; customDomain: string } | null> {
+  const cleaned = cleanDomainForEnv(domain);
+  if (!cleaned || cleaned === '—') return null;
+  const domainKey = toDomainBindingKey(cleaned);
+  const path = `domainBindings/${domainKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'domainBindings', domainKey));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      storeId?: string;
+      storeName?: string;
+      customDomain?: string;
+      isPublic?: boolean;
+    };
+    if (!data.storeId || data.isPublic === false) return null;
+    return {
+      storeId: data.storeId,
+      storeName: data.storeName || data.storeId,
+      customDomain: data.customDomain || cleaned,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export interface StorePublicSubscriptions {
+  onStoreBranding: (data: {
+    branding: Partial<StoreBranding>;
+    ownerUid?: string;
+    isCustomStore?: boolean;
+  }) => void;
+  onDepartments: (items: CatalogDepartment[]) => void;
+  onCategories: (items: CatalogCategory[]) => void;
+  onProducts: (items: Product[]) => void;
+  onBanners: (items: SlideBanner[]) => void;
+  onCoupons: (items: Coupon[]) => void;
+  onShippingMethods: (items: ShippingMethod[]) => void;
+}
+
+export function subscribeToPublicStorefront(
+  rawStoreId: string,
+  callbacks: StorePublicSubscriptions,
+): Unsubscribe {
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const unsubs: Unsubscribe[] = [];
+  let hasStoreDocInCloud = false;
+
+  const storeQuery = query(
+    collection(db, 'stores'),
+    where('storeId', '==', storeId),
+    where('isPublic', '==', true),
+  );
+  unsubs.push(
+    onSnapshot(
+      storeQuery,
+      (snapshot) => {
+        if (snapshot.empty) return;
+        hasStoreDocInCloud = true;
+        const d = snapshot.docs[0].data() as Record<string, unknown>;
+        callbacks.onStoreBranding({
+          ownerUid: typeof d.ownerUid === 'string' ? d.ownerUid : undefined,
+          isCustomStore: typeof d.isCustomStore === 'boolean' ? d.isCustomStore : undefined,
+          branding: {
+            storeName: String(d.storeName || ''),
+            tagline: typeof d.tagline === 'string' ? d.tagline : '',
+            customDomain: typeof d.customDomain === 'string' ? d.customDomain : '',
+            customDomainStatus:
+              d.customDomainStatus === 'CONNECTED' ||
+              d.customDomainStatus === 'PENDING_DNS' ||
+              d.customDomainStatus === 'NOT_CONFIGURED'
+                ? d.customDomainStatus
+                : undefined,
+            primaryColorLight: typeof d.primaryColorLight === 'string' ? d.primaryColorLight : undefined,
+            primaryColorDark: typeof d.primaryColorDark === 'string' ? d.primaryColorDark : undefined,
+            accentColor: typeof d.accentColor === 'string' ? d.accentColor : undefined,
+            lightLogoUrl: typeof d.lightLogoUrl === 'string' ? d.lightLogoUrl : '',
+            darkLogoUrl: typeof d.darkLogoUrl === 'string' ? d.darkLogoUrl : '',
+            faviconUrl: typeof d.faviconUrl === 'string' ? d.faviconUrl : '/icon.svg',
+            appIconUrl: typeof d.appIconUrl === 'string' ? d.appIconUrl : '/pwa-512x512.png',
+            whatsappNumber: typeof d.whatsappNumber === 'string' ? d.whatsappNumber : '',
+            supportPhone: typeof d.supportPhone === 'string' ? d.supportPhone : '',
+            secondaryPhone: typeof d.secondaryPhone === 'string' ? d.secondaryPhone : '',
+            storeEmail: typeof d.storeEmail === 'string' ? d.storeEmail : '',
+            storeAddress: typeof d.storeAddress === 'string' ? d.storeAddress : '',
+            openingHours: typeof d.openingHours === 'string' ? d.openingHours : '',
+            currencyCode: typeof d.currencyCode === 'string' ? d.currencyCode : 'QAR',
+            instagramUrl: typeof d.instagramUrl === 'string' ? d.instagramUrl : '',
+            freeDeliveryThreshold:
+              typeof d.freeDeliveryThreshold === 'string' ? d.freeDeliveryThreshold : '',
+            orderTemplate: typeof d.orderTemplate === 'string' ? d.orderTemplate : undefined,
+          },
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `stores/${storeId}`);
+      },
+    ),
+  );
+
+  const attachPublicSub = <T>(
+    subName: string,
+    mapper: (data: Record<string, unknown>, id: string) => T,
+    apply: (items: T[]) => void,
+  ) => {
+    const path = `stores/${storeId}/${subName}`;
+    const q = query(collection(db, 'stores', storeId, subName), where('isPublic', '==', true));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snapshot) => {
+          if (snapshot.empty && !hasStoreDocInCloud) return;
+          apply(
+            snapshot.docs.map((docSnap) =>
+              mapper(docSnap.data() as Record<string, unknown>, docSnap.id),
+            ),
+          );
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, path);
+        },
+      ),
+    );
+  };
+
+  attachPublicSub<CatalogDepartment>(
+    'departments',
+    (d, id) => ({
+      id,
+      title: String(d.title || 'General'),
+      subtitle: String(d.subtitle || ''),
+      badge: String(d.badge || ''),
+    }),
+    callbacks.onDepartments,
+  );
+
+  attachPublicSub<CatalogCategory>(
+    'categories',
+    (d, id) => ({
+      id,
+      name: String(d.name || ''),
+      department: String(d.department || 'General'),
+      imageUrl: String(d.imageUrl || ''),
+      subcategories: Array.isArray(d.subcategories) ? d.subcategories.map(String) : [],
+      active: d.active !== false,
+    }),
+    callbacks.onCategories,
+  );
+
+  attachPublicSub<Product>(
+    'products',
+    (d, id) => ({
+      id,
+      name: String(d.name || ''),
+      sku: String(d.sku || ''),
+      category: String(d.category || ''),
+      subcategory: typeof d.subcategory === 'string' ? d.subcategory : undefined,
+      variants: Array.isArray(d.variants) ? d.variants.map(String) : [],
+      basePrice: String(d.basePrice || ''),
+      oldPrice: typeof d.oldPrice === 'string' && d.oldPrice ? d.oldPrice : undefined,
+      badge: typeof d.badge === 'string' && d.badge ? d.badge : undefined,
+      stock: typeof d.stock === 'number' ? d.stock : 0,
+      available: typeof d.available === 'boolean' ? d.available : true,
+      description: String(d.description || ''),
+      origin: typeof d.origin === 'string' && d.origin ? d.origin : undefined,
+      nutritionNote:
+        typeof d.nutritionNote === 'string' && d.nutritionNote ? d.nutritionNote : undefined,
+      imageUrl: typeof d.imageUrl === 'string' && d.imageUrl ? d.imageUrl : undefined,
+    }),
+    callbacks.onProducts,
+  );
+
+  attachPublicSub<SlideBanner>(
+    'banners',
+    (d, id) => ({
+      id,
+      title: String(d.title || ''),
+      tag: String(d.tag || ''),
+      cta: String(d.cta || ''),
+      imageUrl: String(d.imageUrl || ''),
+      active: d.active !== false,
+    }),
+    callbacks.onBanners,
+  );
+
+  attachPublicSub<Coupon>(
+    'coupons',
+    (d, id) => ({
+      id,
+      code: String(d.code || ''),
+      description: String(d.description || ''),
+      active: d.active !== false,
+    }),
+    callbacks.onCoupons,
+  );
+
+  attachPublicSub<ShippingMethod>(
+    'shippingMethods',
+    (d, id) => ({
+      id,
+      name: String(d.name || ''),
+      regionNote: String(d.regionNote || ''),
+      rate: String(d.rate || ''),
+      isFree: Boolean(d.isFree),
+    }),
+    callbacks.onShippingMethods,
+  );
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export function subscribeToStoreOrders(
+  rawStoreId: string,
+  ownerUid: string,
+  onOrders: (orders: Order[]) => void,
+): Unsubscribe {
+  if (!isFirebaseVerifiedSession()) {
+    return () => {};
+  }
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const path = `stores/${storeId}/orders`;
+  const baseCol = collection(db, 'stores', storeId, 'orders');
+  const q = isFirebaseBootstrappedAdmin()
+    ? query(baseCol)
+    : query(baseCol, where('storeOwnerUid', '==', ownerUid));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.empty) return;
+      const mapped: Order[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        let lineItems: Order['lineItems'] = [];
+        if (typeof d.itemsSummary === 'string' && d.itemsSummary) {
+          try {
+            const parsed = JSON.parse(d.itemsSummary);
+            if (Array.isArray(parsed)) lineItems = parsed;
+          } catch {
+            lineItems = [];
+          }
+        }
+        return {
+          id: docSnap.id,
+          orderNo: String(d.orderNo || ''),
+          customer: String(d.customer || ''),
+          phone: String(d.phone || ''),
+          status: (d.status as OrderStatus) || 'PENDING_WHATSAPP',
+          total: String(d.total || ''),
+          address: String(d.address || ''),
+          itemsCount: typeof d.itemsCount === 'number' ? d.itemsCount : 1,
+          channel: (d.channel as Order['channel']) || 'WhatsApp',
+          deliveryFee: String(d.deliveryFee || 'FREE'),
+          lineItems,
+          timestamp: String(d.timestamp || ''),
+        };
+      });
+      onOrders(mapped);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export async function ensureStoreExistsInFirestore(
+  rawStoreId: string,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<string | null> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return null;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const uid = auth.currentUser.uid;
+  const storeRef = doc(db, 'stores', storeId);
+  const path = `stores/${storeId}`;
+
+  try {
+    const snap = await getDoc(storeRef);
+    if (!snap.exists()) {
+      const payload = buildStoreCreatePayload(
+        storeId,
+        uid,
+        branding,
+        isCustomStore,
+        serverTimestamp(),
+        serverTimestamp(),
+      );
+      await setDoc(storeRef, payload);
+      return uid;
+    }
+    const existingData = snap.data() as { ownerUid?: string };
+    return existingData.ownerUid || uid;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncStoreBrandingToFirestore(
+  rawStoreId: string,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const uid = auth.currentUser.uid;
+  const storeRef = doc(db, 'stores', storeId);
+  const path = `stores/${storeId}`;
+
+  try {
+    const snap = await getDoc(storeRef);
+    if (!snap.exists()) {
+      await setDoc(
+        storeRef,
+        buildStoreCreatePayload(
+          storeId,
+          uid,
+          branding,
+          isCustomStore,
+          serverTimestamp(),
+          serverTimestamp(),
+        ),
+      );
+    } else {
+      await updateDoc(storeRef, buildStoreUpdateFields(branding, isCustomStore, serverTimestamp()));
+    }
+
+    const cleanDomain = cleanDomainForEnv(branding.customDomain);
+    if (cleanDomain && cleanDomain !== '—' && cleanDomain.includes('.')) {
+      const binding = buildDomainBindingPayload(
+        cleanDomain,
+        storeId,
+        branding.storeName,
+        snap.exists() ? String(snap.data().ownerUid || uid) : uid,
+        serverTimestamp(),
+      );
+      await setDoc(doc(db, 'domainBindings', binding.domainKey), binding);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncDepartmentToFirestore(
+  rawStoreId: string,
+  dept: CatalogDepartment,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const deptId = sanitizeDocId(dept.id, 'dept');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'departments', deptId);
+  const path = `stores/${storeId}/departments/${deptId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildDepartmentCreatePayload(dept, storeId, ownerUid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildDepartmentUpdateFields(dept, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDepartmentFromFirestore(rawStoreId: string, rawDeptId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const deptId = sanitizeDocId(rawDeptId, 'dept');
+  const path = `stores/${storeId}/departments/${deptId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'departments', deptId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncCategoryToFirestore(
+  rawStoreId: string,
+  category: CatalogCategory,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const catId = sanitizeDocId(category.id, 'cat');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'categories', catId);
+  const path = `stores/${storeId}/categories/${catId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildCategoryCreatePayload(category, storeId, ownerUid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildCategoryUpdateFields(category, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCategoryFromFirestore(rawStoreId: string, rawCatId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const catId = sanitizeDocId(rawCatId, 'cat');
+  const path = `stores/${storeId}/categories/${catId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'categories', catId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncProductToFirestore(
+  rawStoreId: string,
+  product: Product,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const prodId = sanitizeDocId(product.id, 'prd');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'products', prodId);
+  const path = `stores/${storeId}/products/${prodId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildProductCreatePayload(product, storeId, ownerUid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildProductUpdateFields(product, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteProductFromFirestore(rawStoreId: string, rawProductId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const prodId = sanitizeDocId(rawProductId, 'prd');
+  const path = `stores/${storeId}/products/${prodId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'products', prodId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncBannerToFirestore(
+  rawStoreId: string,
+  banner: SlideBanner,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const bannerId = sanitizeDocId(banner.id, 'slide');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'banners', bannerId);
+  const path = `stores/${storeId}/banners/${bannerId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildBannerCreatePayload(banner, storeId, ownerUid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildBannerUpdateFields(banner, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteBannerFromFirestore(rawStoreId: string, rawBannerId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const bannerId = sanitizeDocId(rawBannerId, 'slide');
+  const path = `stores/${storeId}/banners/${bannerId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'banners', bannerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncCouponToFirestore(
+  rawStoreId: string,
+  coupon: Coupon,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const couponId = sanitizeDocId(coupon.id, 'cup');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'coupons', couponId);
+  const path = `stores/${storeId}/coupons/${couponId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildCouponCreatePayload(coupon, storeId, ownerUid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildCouponUpdateFields(coupon, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncShippingMethodToFirestore(
+  rawStoreId: string,
+  method: ShippingMethod,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const methodId = sanitizeDocId(method.id, 'ship');
+  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ref = doc(db, 'stores', storeId, 'shippingMethods', methodId);
+  const path = `stores/${storeId}/shippingMethods/${methodId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildShippingMethodCreatePayload(
+          method,
+          storeId,
+          ownerUid,
+          serverTimestamp(),
+          serverTimestamp(),
+        ),
+      );
+    } else {
+      await updateDoc(ref, buildShippingMethodUpdateFields(method, serverTimestamp()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteShippingMethodFromFirestore(rawStoreId: string, rawMethodId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const methodId = sanitizeDocId(rawMethodId, 'ship');
+  const path = `stores/${storeId}/shippingMethods/${methodId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'shippingMethods', methodId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncNewOrderToFirestore(
+  rawStoreId: string,
+  order: Order,
+  branding: StoreBranding,
+  isCustomStore: boolean,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const orderId = sanitizeDocId(order.id, 'ord');
+  const storeOwnerUid =
+    (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const path = `stores/${storeId}/orders/${orderId}`;
+  try {
+    await setDoc(
+      doc(db, 'stores', storeId, 'orders', orderId),
+      buildOrderCreatePayload(
+        order,
+        storeId,
+        storeOwnerUid,
+        auth.currentUser.uid,
+        serverTimestamp(),
+        serverTimestamp(),
+      ),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function syncOrderStatusToFirestore(
+  rawStoreId: string,
+  rawOrderId: string,
+  status: OrderStatus,
+): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const orderId = sanitizeDocId(rawOrderId, 'ord');
+  const path = `stores/${storeId}/orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'stores', storeId, 'orders', orderId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncTenantToFirestore(tenant: Tenant, storeId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const tenantId = sanitizeDocId(tenant.id, 'ten');
+  const uid = auth.currentUser.uid;
+  const ref = doc(db, 'tenants', tenantId);
+  const path = `tenants/${tenantId}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(
+        ref,
+        buildTenantCreatePayload(tenant, uid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(ref, buildTenantUpdateFields(tenant, serverTimestamp()));
+    }
+
+    const cleanDomain = cleanDomainForEnv(tenant.customDomain);
+    if (cleanDomain && cleanDomain !== '—' && cleanDomain.includes('.')) {
+      const binding = buildDomainBindingPayload(
+        cleanDomain,
+        storeId,
+        tenant.name,
+        snap.exists() ? String(snap.data().ownerUid || uid) : uid,
+        serverTimestamp(),
+      );
+      await setDoc(doc(db, 'domainBindings', binding.domainKey), binding);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTenantFromFirestore(rawTenantId: string): Promise<void> {
+  if (!isFirebaseVerifiedSession()) return;
+  const tenantId = sanitizeDocId(rawTenantId, 'ten');
+  const path = `tenants/${tenantId}`;
+  try {
+    await deleteDoc(doc(db, 'tenants', tenantId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncSignedInUserProfile(user: PlatformUser): Promise<void> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+  const uid = auth.currentUser.uid;
+  const userRef = doc(db, 'platformUsers', uid);
+  const path = `platformUsers/${uid}`;
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(
+        userRef,
+        buildPlatformUserPayload(user, uid, serverTimestamp(), serverTimestamp()),
+      );
+    } else {
+      await updateDoc(userRef, {
+        name: user.name.trim().slice(0, 120) || 'Workspace User',
+        tenantStore: user.tenantStore.trim().slice(0, 120) || 'Global Platform',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncSystemSettingsToFirestore(
+  settings: SystemSettingsState,
+): Promise<void> {
+  if (!isFirebaseBootstrappedAdmin()) return;
+  const path = 'systemSettings/global';
+  const ref = doc(db, 'systemSettings', 'global');
+  try {
+    const snap = await getDoc(ref);
+    const payload = buildSystemSettingsPayload(settings, serverTimestamp());
+    if (!snap.exists()) {
+      await setDoc(ref, payload);
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchAllTenantsForAdminFromFirestore(): Promise<Tenant[] | null> {
+  if (!isFirebaseBootstrappedAdmin()) return null;
+  const path = 'tenants';
+  try {
+    const snap = await getDocs(collection(db, 'tenants'));
+    if (snap.empty) return null;
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      return {
+        id: docSnap.id,
+        name: String(d.name || ''),
+        subdomain: String(d.subdomain || ''),
+        customDomain: String(d.customDomain || '—'),
+        customDomainStatus:
+          d.customDomainStatus === 'CONNECTED' ||
+          d.customDomainStatus === 'PENDING_DNS' ||
+          d.customDomainStatus === 'NOT_CONFIGURED'
+            ? d.customDomainStatus
+            : undefined,
+        plan: String(d.plan || 'Pro'),
+        ordersLabel: '0 / 0',
+        status: d.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE',
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}

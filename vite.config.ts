@@ -20,6 +20,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
@@ -28,8 +29,9 @@ export default defineConfig(() => {
         },
         manifest: {
           id: '/',
-          name: 'Daily Essentials — GrocerFlow Storefront PWA',
-          short_name: 'DailyStore',
+          name: process.env.VITE_STORE_NAME?.trim() || 'Daily Essentials — GrocerFlow Storefront PWA',
+          short_name:
+            process.env.VITE_STORE_NAME?.trim().slice(0, 12) || 'DailyStore',
           description: 'Hyper-local 30-minute grocery storefront with instant WhatsApp ordering.',
           theme_color: '#006948',
           background_color: '#F5FBF5',

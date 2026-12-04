@@ -1,4 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, googleProvider } from '../firebase';
 import {
   BANNER_DAIRY_URL,
   BANNER_PRODUCE_URL,
@@ -48,7 +55,38 @@ import {
 } from '../utils/catalogCrud';
 import { getReadableContrastColor, normalizeHexColor } from '../utils/brandColor';
 import { isValidHostname, normalizeDomainInput, stripWwwPrefix } from '../utils/customDomain';
+import { deriveFreshStoreBootConfig } from '../utils/freshStoreConfig';
+import {
+  deleteBannerFromFirestore,
+  deleteCategoryFromFirestore,
+  deleteDepartmentFromFirestore,
+  deleteProductFromFirestore,
+  deleteShippingMethodFromFirestore,
+  deleteTenantFromFirestore,
+  fetchAllTenantsForAdminFromFirestore,
+  isFirebaseVerifiedSession,
+  resolveStoreIdByDomainFromFirestore,
+  subscribeToPublicStorefront,
+  subscribeToStoreOrders,
+  syncBannerToFirestore,
+  syncCategoryToFirestore,
+  syncCouponToFirestore,
+  syncDepartmentToFirestore,
+  syncNewOrderToFirestore,
+  syncOrderStatusToFirestore,
+  syncProductToFirestore,
+  syncShippingMethodToFirestore,
+  syncSignedInUserProfile,
+  syncStoreBrandingToFirestore,
+  syncSystemSettingsToFirestore,
+  syncTenantToFirestore,
+} from '../utils/firestoreSync';
 import { logger } from '../utils/logger';
+
+const FRESH_BOOT_CONFIG = deriveFreshStoreBootConfig(
+  ((import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}),
+);
+const BOOTSTRAP_ADMIN_EMAIL = 'murshid.lk@gmail.com';
 
 const INITIAL_CATALOG_DEPARTMENTS: CatalogDepartment[] = STORE_DEPARTMENTS.map((dept, idx) => ({
   id: `dept-init-${idx + 1}`,
@@ -154,6 +192,17 @@ interface AppStateContextValue {
   authUser: PlatformUser | null;
   pendingRedirectRoute: AppRoute | null;
   setPendingRedirectRoute: (route: AppRoute | null) => void;
+  firebaseUser: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    emailVerified: boolean;
+  } | null;
+  firebaseAuthReady: boolean;
+  cloudSyncActive: boolean;
+  isFreshStoreMode: boolean;
+  signInWithGoogle: (targetRoute?: AppRoute) => Promise<{ ok: boolean; error?: string }>;
+  syncWorkspaceToCloudNow: () => Promise<void>;
   loginWithCredentials: (
     email: string,
     password: string,
@@ -375,6 +424,54 @@ function buildEmptyStoreWorkspace(input: {
   };
 }
 
+function buildFreshBootWorkspace(): StoreWorkspaceSnapshot {
+  const base = buildEmptyStoreWorkspace({
+    storeName: FRESH_BOOT_CONFIG.storeName,
+    customDomain: FRESH_BOOT_CONFIG.customDomain,
+    whatsappNumber: FRESH_BOOT_CONFIG.whatsappNumber,
+  });
+  return {
+    ...base,
+    branding: {
+      ...base.branding,
+      customDomainStatus:
+        FRESH_BOOT_CONFIG.customDomain !== '—' ? 'PENDING_DNS' : 'NOT_CONFIGURED',
+      currencyCode: FRESH_BOOT_CONFIG.currencyCode,
+    },
+  };
+}
+
+function buildFreshBootTenants(): Tenant[] {
+  return [
+    {
+      id: `ten-${FRESH_BOOT_CONFIG.storeSlugKey}`,
+      name: FRESH_BOOT_CONFIG.storeName,
+      subdomain: FRESH_BOOT_CONFIG.subdomain,
+      customDomain: FRESH_BOOT_CONFIG.customDomain,
+      customDomainStatus:
+        FRESH_BOOT_CONFIG.customDomain !== '—' ? 'PENDING_DNS' : 'NOT_CONFIGURED',
+      plan: 'Pro',
+      ordersLabel: '0 / 0',
+      status: 'ACTIVE',
+    },
+  ];
+}
+
+function buildFreshBootUsers(): PlatformUser[] {
+  return [
+    {
+      id: 'usr-owner-1',
+      name: FRESH_BOOT_CONFIG.adminName,
+      email: FRESH_BOOT_CONFIG.adminEmail,
+      role: 'SUPER_ADMIN',
+      tenantStore: FRESH_BOOT_CONFIG.storeName,
+      lastActive: 'Today',
+      status: 'ACTIVE',
+      password: FRESH_BOOT_CONFIG.adminPassword,
+    },
+  ];
+}
+
 function buildDemoStoreWorkspace(): StoreWorkspaceSnapshot {
   return {
     isCustomStore: false,
@@ -410,6 +507,40 @@ function defaultImageForCategory(category: string): string {
 }
 
 export function AppStateProvider({ children }: { children: React.ReactNode }) {
+  // If Fresh-Store env mode is activated for a new customer domain, clear stale demo local cache once per store slug
+  useState(() => {
+    if (!FRESH_BOOT_CONFIG.enabled) return true;
+    try {
+      const markerKey = 'gf_fresh_boot_key_v1';
+      if (localStorage.getItem(markerKey) !== FRESH_BOOT_CONFIG.storeSlugKey) {
+        [
+          ACTIVE_STORE_STORAGE_KEY,
+          STORE_WORKSPACES_STORAGE_KEY,
+          'gf_is_custom_store_v1',
+          'gf_onboarding_v1',
+          'gf_departments_v1',
+          'gf_categories_v1',
+          'gf_products_v2',
+          'gf_products_v1',
+          'gf_sheet_sync_v1',
+          'gf_banners_v1',
+          'gf_branding_v1',
+          'gf_coupons_v1',
+          'gf_shipping_v1',
+          'gf_orders_v1',
+          'gf_tenants_v1',
+          'gf_users_v1',
+          'gf_settings_v1',
+          'gf_auth_user_v1',
+        ].forEach((k) => localStorage.removeItem(k));
+        localStorage.setItem(markerKey, FRESH_BOOT_CONFIG.storeSlugKey);
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return true;
+  });
+
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -432,30 +563,42 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return storedUser;
   });
   const [pendingRedirectRoute, setPendingRedirectRoute] = useState<AppRoute | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(
+    () => auth.currentUser,
+  );
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
+  const storeOwnerUidRef = useRef<string>('');
 
   const [activeStoreKey, setActiveStoreKey] = useState<string>(() => {
     try {
-      return localStorage.getItem(ACTIVE_STORE_STORAGE_KEY) || DEMO_STORE_KEY;
+      return (
+        localStorage.getItem(ACTIVE_STORE_STORAGE_KEY) ||
+        (FRESH_BOOT_CONFIG.enabled ? FRESH_BOOT_CONFIG.storeSlugKey : DEMO_STORE_KEY)
+      );
     } catch {
-      return DEMO_STORE_KEY;
+      return FRESH_BOOT_CONFIG.enabled ? FRESH_BOOT_CONFIG.storeSlugKey : DEMO_STORE_KEY;
     }
   });
   const [isCustomStore, setIsCustomStore] = useState<boolean>(() =>
-    loadStored<boolean>('gf_is_custom_store_v1', false),
+    loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled),
   );
 
   const [onboardingSteps, setOnboardingSteps] = useState<OnboardingStep[]>(() =>
-    loadStored('gf_onboarding_v1', INITIAL_ONBOARDING_STEPS),
+    loadStored(
+      'gf_onboarding_v1',
+      FRESH_BOOT_CONFIG.enabled ? buildFreshBootWorkspace().onboardingSteps : INITIAL_ONBOARDING_STEPS,
+    ),
   );
   const [departments, setDepartments] = useState<CatalogDepartment[]>(() => {
-    const isCustom = loadStored<boolean>('gf_is_custom_store_v1', false);
+    const isCustom = loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled);
     const stored = loadStored<CatalogDepartment[] | null>('gf_departments_v1', null);
     if (stored !== null) return stored;
-    return isCustom ? [] : INITIAL_CATALOG_DEPARTMENTS;
+    return isCustom || FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_CATALOG_DEPARTMENTS;
   });
   const [categories, setCategories] = useState<CatalogCategory[]>(() => {
     const stored = loadStored<CatalogCategory[] | null>('gf_categories_v1', null);
-    return stored !== null ? stored : INITIAL_CATALOG_CATEGORIES;
+    if (stored !== null) return stored;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_CATALOG_CATEGORIES;
   });
   const [products, setProducts] = useState<Product[]>(() => {
     const storedV2 = loadStored<Product[] | null>('gf_products_v2', null);
@@ -474,18 +617,25 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         imageUrl: p.imageUrl || defaultImageForCategory(p.category),
       }));
     }
-    return INITIAL_FULL_CATALOG_PRODUCTS;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_FULL_CATALOG_PRODUCTS;
   });
   const [sheetSyncConfig, setSheetSyncConfig] = useState<GoogleSheetSyncConfig>(() =>
-    loadStored('gf_sheet_sync_v1', INITIAL_SHEET_SYNC_CONFIG),
+    loadStored(
+      'gf_sheet_sync_v1',
+      FRESH_BOOT_CONFIG.enabled ? buildFreshBootWorkspace().sheetSyncConfig : INITIAL_SHEET_SYNC_CONFIG,
+    ),
   );
   const [banners, setBanners] = useState<SlideBanner[]>(() => {
     const stored = loadStored<SlideBanner[] | null>('gf_banners_v1', null);
-    return stored !== null ? stored : INITIAL_BANNERS;
+    if (stored !== null) return stored;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_BANNERS;
   });
   const [branding, setBranding] = useState<StoreBranding>(() => {
-    const isCustom = loadStored<boolean>('gf_is_custom_store_v1', false);
+    const isCustom = loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled);
     const stored = loadStored<Partial<StoreBranding>>('gf_branding_v1', {});
+    if (FRESH_BOOT_CONFIG.enabled && !stored.storeName) {
+      return buildFreshBootWorkspace().branding;
+    }
     if (isCustom && stored.storeName) {
       return {
         ...buildEmptyStoreWorkspace({ storeName: stored.storeName }).branding,
@@ -499,31 +649,49 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   });
   const [coupons, setCoupons] = useState<Coupon[]>(() => {
     const stored = loadStored<Coupon[] | null>('gf_coupons_v1', null);
-    return stored !== null ? stored : INITIAL_COUPONS;
+    if (stored !== null) return stored;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_COUPONS;
   });
   const [shippingMethods, setShippingMethods] = useState<ShippingMethod[]>(() => {
     const stored = loadStored<ShippingMethod[] | null>('gf_shipping_v1', null);
-    return stored !== null ? stored : INITIAL_SHIPPING_METHODS;
+    if (stored !== null) return stored;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_SHIPPING_METHODS;
   });
   const [orders, setOrders] = useState<Order[]>(() => {
     const stored = loadStored<Order[] | null>('gf_orders_v1', null);
-    return stored !== null ? stored : INITIAL_ORDERS;
+    if (stored !== null) return stored;
+    return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_ORDERS;
   });
   const [tenants, setTenants] = useState<Tenant[]>(() =>
-    loadStored('gf_tenants_v1', INITIAL_TENANTS),
+    loadStored(
+      'gf_tenants_v1',
+      FRESH_BOOT_CONFIG.enabled ? buildFreshBootTenants() : INITIAL_TENANTS,
+    ),
   );
   const [plans, setPlans] = useState<SubscriptionPlan[]>(() =>
     loadStored('gf_plans_v1', INITIAL_PLANS),
   );
   const [users, setUsers] = useState<PlatformUser[]>(() => {
-    const stored = loadStored('gf_users_v1', INITIAL_USERS);
+    const stored = loadStored(
+      'gf_users_v1',
+      FRESH_BOOT_CONFIG.enabled ? buildFreshBootUsers() : INITIAL_USERS,
+    );
     return stored.map((u) => ({
       ...u,
       password: u.password || 'grocerflow123',
     }));
   });
   const [systemSettings, setSystemSettings] = useState<SystemSettingsState>(() =>
-    loadStored('gf_settings_v1', INITIAL_SYSTEM_SETTINGS),
+    loadStored(
+      'gf_settings_v1',
+      FRESH_BOOT_CONFIG.enabled
+        ? {
+            ...INITIAL_SYSTEM_SETTINGS,
+            platformName: FRESH_BOOT_CONFIG.storeName,
+            currencySymbol: FRESH_BOOT_CONFIG.currencyCode,
+          }
+        : INITIAL_SYSTEM_SETTINGS,
+    ),
   );
 
   // Sync dark class on <html>
@@ -695,6 +863,76 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
+  const runCloudSync = useCallback((task: () => Promise<void>) => {
+    if (!isFirebaseVerifiedSession()) return;
+    void task().catch((err) => {
+      console.error('Firestore cloud sync error:', err);
+    });
+  }, []);
+
+  // Track Firebase Google Auth state for live cloud database sync
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setFirebaseAuthReady(true);
+      if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+        void fetchAllTenantsForAdminFromFirestore()
+          .then((cloudTenants) => {
+            if (cloudTenants && cloudTenants.length > 0) {
+              setTenants((prev) => {
+                const byId = new Map(prev.map((t) => [t.id, t]));
+                cloudTenants.forEach((ct) => byId.set(ct.id, ct));
+                return Array.from(byId.values());
+              });
+            }
+          })
+          .catch((err) => {
+            console.error('Admin tenant fetch error:', err);
+          });
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Real-time public storefront sync from Firestore (works across devices without sign-in)
+  useEffect(() => {
+    const unsub = subscribeToPublicStorefront(activeStoreKey, {
+      onStoreBranding: ({ branding: cloudBranding, ownerUid, isCustomStore: cloudCustom }) => {
+        if (ownerUid) {
+          storeOwnerUidRef.current = ownerUid;
+        }
+        if (typeof cloudCustom === 'boolean') {
+          setIsCustomStore(cloudCustom);
+        }
+        setBranding((prev) => ({
+          ...prev,
+          ...cloudBranding,
+          storeName: cloudBranding.storeName || prev.storeName,
+        }));
+      },
+      onDepartments: (items) => setDepartments(items),
+      onCategories: (items) => setCategories(items),
+      onProducts: (items) => setProducts(items),
+      onBanners: (items) => setBanners(items),
+      onCoupons: (items) => setCoupons(items),
+      onShippingMethods: (items) => setShippingMethods(items),
+    });
+    return () => unsub();
+  }, [activeStoreKey]);
+
+  // Real-time private store orders sync when authenticated & email-verified
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return;
+    const unsub = subscribeToStoreOrders(
+      activeStoreKey,
+      storeOwnerUidRef.current || firebaseUser.uid,
+      (cloudOrders) => {
+        setOrders(cloudOrders);
+      },
+    );
+    return () => unsub();
+  }, [activeStoreKey, firebaseUser]);
+
   const toggleOnboardingStep = useCallback((id: string) => {
     setOnboardingSteps((prev) =>
       prev.map((s) => (s.id === id ? { ...s, completed: !s.completed } : s)),
@@ -718,13 +956,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         badge: input.badge?.trim() || 'Featured',
       };
       setDepartments((prev) => [...prev, created]);
+      runCloudSync(() => syncDepartmentToFirestore(activeStoreKey, created, branding, isCustomStore));
       logger.trackStateTransition('CATALOG', 'DEPARTMENT_ADDED', {
         departmentId: created.id,
         title: created.title,
       });
       return { ok: true, created };
     },
-    [departments],
+    [departments, activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
   const updateDepartment = useCallback(
@@ -754,13 +993,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         badge: updates.badge !== undefined ? updates.badge.trim() : existing.badge,
       };
       setDepartments((prev) => prev.map((d) => (d.id === departmentId ? updatedDept : d)));
+      runCloudSync(() =>
+        syncDepartmentToFirestore(activeStoreKey, updatedDept, branding, isCustomStore),
+      );
       if (nextTitle !== existing.title) {
         setCategories((prev) =>
-          prev.map((c) =>
-            c.department.toLowerCase() === existing.title.toLowerCase()
-              ? { ...c, department: nextTitle }
-              : c,
-          ),
+          prev.map((c) => {
+            if (c.department.toLowerCase() === existing.title.toLowerCase()) {
+              const updatedCat = { ...c, department: nextTitle };
+              runCloudSync(() =>
+                syncCategoryToFirestore(activeStoreKey, updatedCat, branding, isCustomStore),
+              );
+              return updatedCat;
+            }
+            return c;
+          }),
         );
       }
       logger.trackStateTransition('CATALOG', 'DEPARTMENT_UPDATED', {
@@ -769,7 +1016,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     },
-    [departments],
+    [departments, activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
   const deleteDepartment = useCallback(
@@ -778,6 +1025,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
       const remaining = departments.filter((d) => d.id !== departmentId);
       setDepartments(remaining);
+      runCloudSync(() => deleteDepartmentFromFirestore(activeStoreKey, departmentId));
       const fallbackDept = reassignToDepartment?.trim() || remaining[0]?.title || 'General';
       setCategories((prev) =>
         prev.map((c) =>
@@ -792,7 +1040,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         reassignToDepartment: fallbackDept,
       });
     },
-    [departments],
+    [departments, activeStoreKey, runCloudSync],
   );
 
   const addCategory = useCallback(
@@ -804,15 +1052,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }) => {
       const cleanDept = input.department.trim() || departments[0]?.title || 'General';
       if (!departments.some((d) => d.title.toLowerCase() === cleanDept.toLowerCase())) {
-        setDepartments((prev) => [
-          ...prev,
-          {
-            id: `dept-${Date.now()}`,
-            title: cleanDept,
-            subtitle: 'Fresh selection & curated store aisles',
-            badge: 'Featured',
-          },
-        ]);
+        const autoDept: CatalogDepartment = {
+          id: `dept-${Date.now()}`,
+          title: cleanDept,
+          subtitle: 'Fresh selection & curated store aisles',
+          badge: 'Featured',
+        };
+        setDepartments((prev) => [...prev, autoDept]);
+        runCloudSync(() => syncDepartmentToFirestore(activeStoreKey, autoDept, branding, isCustomStore));
       }
       const result = createCatalogCategory(categories, {
         ...input,
@@ -823,13 +1070,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: result.error };
       }
       setCategories(result.categories);
+      runCloudSync(() =>
+        syncCategoryToFirestore(activeStoreKey, result.created!, branding, isCustomStore),
+      );
       logger.trackStateTransition('CATALOG', 'CATEGORY_ADDED', {
         name: input.name,
         department: cleanDept,
       });
       return { ok: true, created: result.created };
     },
-    [categories, departments],
+    [categories, departments, activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
   const updateCategory = useCallback(
@@ -839,21 +1089,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     ) => {
       const cleanDept = updates.department?.trim();
       if (cleanDept && !departments.some((d) => d.title.toLowerCase() === cleanDept.toLowerCase())) {
-        setDepartments((prev) => [
-          ...prev,
-          {
-            id: `dept-${Date.now()}`,
-            title: cleanDept,
-            subtitle: 'Fresh selection & curated store aisles',
-            badge: 'Featured',
-          },
-        ]);
+        const autoDept: CatalogDepartment = {
+          id: `dept-${Date.now()}`,
+          title: cleanDept,
+          subtitle: 'Fresh selection & curated store aisles',
+          badge: 'Featured',
+        };
+        setDepartments((prev) => [...prev, autoDept]);
+        runCloudSync(() => syncDepartmentToFirestore(activeStoreKey, autoDept, branding, isCustomStore));
       }
       const result = validateAndUpdateCatalogCategory(categories, categoryId, updates);
       if (!result.updated) {
         return { ok: false, error: result.error };
       }
       setCategories(result.categories);
+      runCloudSync(() =>
+        syncCategoryToFirestore(activeStoreKey, result.updated!, branding, isCustomStore),
+      );
       if (result.previousName && result.updated.name !== result.previousName) {
         const prevName = result.previousName;
         const nextName = result.updated.name;
@@ -872,7 +1124,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     },
-    [categories, departments],
+    [categories, departments, activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
   const deleteCategory = useCallback(
@@ -884,6 +1136,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         reassignToCategory,
       );
       setCategories(result.categories);
+      runCloudSync(() => deleteCategoryFromFirestore(activeStoreKey, categoryId));
       if (reassignToCategory && result.reassignedCount > 0) {
         setProducts(result.products);
       }
@@ -894,7 +1147,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         reassignedCount: result.reassignedCount,
       });
     },
-    [categories, products],
+    [categories, products, activeStoreKey, runCloudSync],
   );
 
   const addSubcategory = useCallback(
@@ -973,48 +1226,54 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [categories],
   );
 
-  const addProduct = useCallback((product: Omit<Product, 'id'>) => {
-    const id = `prd-${Date.now()}`;
-    const resolvedImage = product.imageUrl || defaultImageForCategory(product.category);
-    setCategories((prev) =>
-      ensureCategoryAndSubcategoryHierarchy(prev, {
-        categoryName: product.category,
-        subcategoryName: product.subcategory,
-        imageUrl: resolvedImage,
-      }),
-    );
-    setProducts((prev) => [
-      {
+  const addProduct = useCallback(
+    (product: Omit<Product, 'id'>) => {
+      const id = `prd-${Date.now()}`;
+      const resolvedImage = product.imageUrl || defaultImageForCategory(product.category);
+      const created: Product = {
         ...product,
         available: product.available !== undefined ? product.available : product.stock > 0,
         imageUrl: resolvedImage,
         id,
-      },
-      ...prev,
-    ]);
-    logger.trackStateTransition('CATALOG', 'PRODUCT_ADDED', {
-      productId: id,
-      sku: product.sku,
-      name: product.name,
-      category: product.category,
-    });
-  }, []);
+      };
+      setCategories((prev) =>
+        ensureCategoryAndSubcategoryHierarchy(prev, {
+          categoryName: product.category,
+          subcategoryName: product.subcategory,
+          imageUrl: resolvedImage,
+        }),
+      );
+      setProducts((prev) => [created, ...prev]);
+      runCloudSync(() => syncProductToFirestore(activeStoreKey, created, branding, isCustomStore));
+      logger.trackStateTransition('CATALOG', 'PRODUCT_ADDED', {
+        productId: id,
+        sku: product.sku,
+        name: product.name,
+        category: product.category,
+      });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const updateProduct = useCallback((product: Product) => {
-    setCategories((prev) =>
-      ensureCategoryAndSubcategoryHierarchy(prev, {
-        categoryName: product.category,
-        subcategoryName: product.subcategory,
-        imageUrl: product.imageUrl || defaultImageForCategory(product.category),
-      }),
-    );
-    setProducts((prev) => prev.map((p) => (p.id === product.id ? product : p)));
-    logger.trackStateTransition('CATALOG', 'PRODUCT_UPDATED', {
-      productId: product.id,
-      sku: product.sku,
-      name: product.name,
-    });
-  }, []);
+  const updateProduct = useCallback(
+    (product: Product) => {
+      setCategories((prev) =>
+        ensureCategoryAndSubcategoryHierarchy(prev, {
+          categoryName: product.category,
+          subcategoryName: product.subcategory,
+          imageUrl: product.imageUrl || defaultImageForCategory(product.category),
+        }),
+      );
+      setProducts((prev) => prev.map((p) => (p.id === product.id ? product : p)));
+      runCloudSync(() => syncProductToFirestore(activeStoreKey, product, branding, isCustomStore));
+      logger.trackStateTransition('CATALOG', 'PRODUCT_UPDATED', {
+        productId: product.id,
+        sku: product.sku,
+        name: product.name,
+      });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
   const updateProductPricingAvailability = useCallback(
     (
@@ -1026,19 +1285,32 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         available?: boolean;
       },
     ) => {
-      setProducts((prev) => updateProductPricingAndAvailability(prev, productId, updates));
+      setProducts((prev) => {
+        const next = updateProductPricingAndAvailability(prev, productId, updates);
+        const updatedItem = next.find((p) => p.id === productId);
+        if (updatedItem) {
+          runCloudSync(() =>
+            syncProductToFirestore(activeStoreKey, updatedItem, branding, isCustomStore),
+          );
+        }
+        return next;
+      });
       logger.trackStateTransition('CATALOG', 'PRODUCT_PRICING_AVAILABILITY_UPDATED', {
         productId,
         updates,
       });
     },
-    [],
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
-  const deleteProduct = useCallback((id: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
-    logger.trackStateTransition('CATALOG', 'PRODUCT_DELETED', { productId: id });
-  }, []);
+  const deleteProduct = useCallback(
+    (id: string) => {
+      setProducts((prev) => prev.filter((p) => p.id !== id));
+      runCloudSync(() => deleteProductFromFirestore(activeStoreKey, id));
+      logger.trackStateTransition('CATALOG', 'PRODUCT_DELETED', { productId: id });
+    },
+    [activeStoreKey, runCloudSync],
+  );
 
   const upsertProductsFromSheet = useCallback((incoming: Omit<Product, 'id'>[]) => {
     let added = 0;
@@ -1084,29 +1356,43 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const addBanner = useCallback((banner: Omit<SlideBanner, 'id'>) => {
-    const id = `slide-${Date.now()}`;
-    setBanners((prev) => [...prev, { ...banner, id }]);
-    logger.trackStateTransition('STATE', 'BANNER_ADDED', { bannerId: id, title: banner.title });
-  }, []);
+  const addBanner = useCallback(
+    (banner: Omit<SlideBanner, 'id'>) => {
+      const id = `slide-${Date.now()}`;
+      const created: SlideBanner = { ...banner, id };
+      setBanners((prev) => [...prev, created]);
+      runCloudSync(() => syncBannerToFirestore(activeStoreKey, created, branding, isCustomStore));
+      logger.trackStateTransition('STATE', 'BANNER_ADDED', { bannerId: id, title: banner.title });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const updateBanner = useCallback((banner: SlideBanner) => {
-    setBanners((prev) => prev.map((b) => (b.id === banner.id ? banner : b)));
-    logger.trackStateTransition('STATE', 'BANNER_UPDATED', {
-      bannerId: banner.id,
-      title: banner.title,
-      active: banner.active,
-    });
-  }, []);
+  const updateBanner = useCallback(
+    (banner: SlideBanner) => {
+      setBanners((prev) => prev.map((b) => (b.id === banner.id ? banner : b)));
+      runCloudSync(() => syncBannerToFirestore(activeStoreKey, banner, branding, isCustomStore));
+      logger.trackStateTransition('STATE', 'BANNER_UPDATED', {
+        bannerId: banner.id,
+        title: banner.title,
+        active: banner.active,
+      });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const deleteBanner = useCallback((id: string) => {
-    setBanners((prev) => prev.filter((b) => b.id !== id));
-    logger.trackStateTransition('STATE', 'BANNER_DELETED', { bannerId: id });
-  }, []);
+  const deleteBanner = useCallback(
+    (id: string) => {
+      setBanners((prev) => prev.filter((b) => b.id !== id));
+      runCloudSync(() => deleteBannerFromFirestore(activeStoreKey, id));
+      logger.trackStateTransition('STATE', 'BANNER_DELETED', { bannerId: id });
+    },
+    [activeStoreKey, runCloudSync],
+  );
 
   const saveBranding = useCallback(
     (next: StoreBranding) => {
       setBranding(next);
+      runCloudSync(() => syncStoreBrandingToFirestore(activeStoreKey, next, isCustomStore));
       const normalizedDomain = normalizeDomainInput(next.customDomain || '');
       if (normalizedDomain) {
         setTenants((prev) =>
@@ -1126,7 +1412,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         customDomain: next.customDomain,
       });
     },
-    [activeStoreKey],
+    [activeStoreKey, isCustomStore, runCloudSync],
   );
 
   const connectCustomDomain = useCallback(
@@ -1206,6 +1492,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         customDomainAutoSsl: options?.autoSsl !== undefined ? options.autoSsl : true,
       };
       setBranding(nextBranding);
+      runCloudSync(() => syncStoreBrandingToFirestore(activeStoreKey, nextBranding, isCustomStore));
       setTenants((prev) =>
         prev.map((t) =>
           toStoreSlugKey(t.name) === activeStoreKey
@@ -1232,19 +1519,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         message,
       };
     },
-    [tenants, activeStoreKey, branding, systemSettings.cnameTarget],
+    [tenants, activeStoreKey, branding, isCustomStore, runCloudSync, systemSettings.cnameTarget],
   );
 
   const disconnectCustomDomain = useCallback(() => {
-    const fallbackDomain = isCustomStore
-      ? `store.${activeStoreKey}.com`
-      : 'store.dailyessentials.com';
-    setBranding((prev) => ({
-      ...prev,
+    const fallbackDomain = `store.${activeStoreKey}.com`;
+    const nextBranding: StoreBranding = {
+      ...branding,
       customDomain: fallbackDomain,
       customDomainStatus: 'NOT_CONFIGURED',
       customDomainVerifiedAt: null,
-    }));
+    };
+    setBranding(nextBranding);
+    runCloudSync(() => syncStoreBrandingToFirestore(activeStoreKey, nextBranding, isCustomStore));
     setTenants((prev) =>
       prev.map((t) =>
         toStoreSlugKey(t.name) === activeStoreKey
@@ -1255,65 +1542,105 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     logger.trackStateTransition('STATE', 'CUSTOM_DOMAIN_DISCONNECTED', {
       storeKey: activeStoreKey,
     });
-  }, [activeStoreKey, isCustomStore]);
+  }, [activeStoreKey, branding, isCustomStore, runCloudSync]);
 
-  const addCoupon = useCallback((coupon: Omit<Coupon, 'id'>) => {
-    const id = `cup-${Date.now()}`;
-    setCoupons((prev) => [{ ...coupon, id }, ...prev]);
-    logger.trackStateTransition('STATE', 'COUPON_ADDED', { couponId: id, code: coupon.code });
-  }, []);
+  const addCoupon = useCallback(
+    (coupon: Omit<Coupon, 'id'>) => {
+      const id = `cup-${Date.now()}`;
+      const created: Coupon = { ...coupon, id };
+      setCoupons((prev) => [created, ...prev]);
+      runCloudSync(() => syncCouponToFirestore(activeStoreKey, created, branding, isCustomStore));
+      logger.trackStateTransition('STATE', 'COUPON_ADDED', { couponId: id, code: coupon.code });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const toggleCoupon = useCallback((id: string) => {
-    setCoupons((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, active: !c.active } : c)),
-    );
-    logger.trackStateTransition('STATE', 'COUPON_TOGGLED', { couponId: id });
-  }, []);
+  const toggleCoupon = useCallback(
+    (id: string) => {
+      setCoupons((prev) =>
+        prev.map((c) => {
+          if (c.id === id) {
+            const updated = { ...c, active: !c.active };
+            runCloudSync(() => syncCouponToFirestore(activeStoreKey, updated, branding, isCustomStore));
+            return updated;
+          }
+          return c;
+        }),
+      );
+      logger.trackStateTransition('STATE', 'COUPON_TOGGLED', { couponId: id });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const addShippingMethod = useCallback((method: Omit<ShippingMethod, 'id'>) => {
-    const id = `ship-${Date.now()}`;
-    setShippingMethods((prev) => [...prev, { ...method, id }]);
-    logger.trackStateTransition('STATE', 'SHIPPING_METHOD_ADDED', {
-      methodId: id,
-      name: method.name,
-      rate: method.rate,
-    });
-  }, []);
+  const addShippingMethod = useCallback(
+    (method: Omit<ShippingMethod, 'id'>) => {
+      const id = `ship-${Date.now()}`;
+      const created: ShippingMethod = { ...method, id };
+      setShippingMethods((prev) => [...prev, created]);
+      runCloudSync(() =>
+        syncShippingMethodToFirestore(activeStoreKey, created, branding, isCustomStore),
+      );
+      logger.trackStateTransition('STATE', 'SHIPPING_METHOD_ADDED', {
+        methodId: id,
+        name: method.name,
+        rate: method.rate,
+      });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const updateShippingMethod = useCallback((method: ShippingMethod) => {
-    setShippingMethods((prev) => prev.map((m) => (m.id === method.id ? method : m)));
-    logger.trackStateTransition('STATE', 'SHIPPING_METHOD_UPDATED', {
-      methodId: method.id,
-      name: method.name,
-      rate: method.rate,
-      isFree: method.isFree,
-    });
-  }, []);
+  const updateShippingMethod = useCallback(
+    (method: ShippingMethod) => {
+      setShippingMethods((prev) => prev.map((m) => (m.id === method.id ? method : m)));
+      runCloudSync(() =>
+        syncShippingMethodToFirestore(activeStoreKey, method, branding, isCustomStore),
+      );
+      logger.trackStateTransition('STATE', 'SHIPPING_METHOD_UPDATED', {
+        methodId: method.id,
+        name: method.name,
+        rate: method.rate,
+        isFree: method.isFree,
+      });
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
-  const deleteShippingMethod = useCallback((id: string) => {
-    setShippingMethods((prev) => prev.filter((m) => m.id !== id));
-    logger.trackStateTransition('STATE', 'SHIPPING_METHOD_DELETED', { methodId: id });
-  }, []);
+  const deleteShippingMethod = useCallback(
+    (id: string) => {
+      setShippingMethods((prev) => prev.filter((m) => m.id !== id));
+      runCloudSync(() => deleteShippingMethodFromFirestore(activeStoreKey, id));
+      logger.trackStateTransition('STATE', 'SHIPPING_METHOD_DELETED', { methodId: id });
+    },
+    [activeStoreKey, runCloudSync],
+  );
 
-  const updateOrderStatus = useCallback((orderId: string, status: OrderStatus) => {
-    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
-    logger.trackStateTransition('ORDER', 'ORDER_STATUS_UPDATED', { orderId, status });
-  }, []);
+  const updateOrderStatus = useCallback(
+    (orderId: string, status: OrderStatus) => {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+      runCloudSync(() => syncOrderStatusToFirestore(activeStoreKey, orderId, status));
+      logger.trackStateTransition('ORDER', 'ORDER_STATUS_UPDATED', { orderId, status });
+    },
+    [activeStoreKey, runCloudSync],
+  );
 
-  const createStoreOrder = useCallback((order: Omit<Order, 'id'>): Order => {
-    const newOrder: Order = {
-      ...order,
-      id: `ord-${Date.now()}`,
-    };
-    setOrders((prev) => [newOrder, ...prev]);
-    logger.trackStateTransition('ORDER', 'ORDER_CREATED', {
-      orderId: newOrder.id,
-      orderNo: newOrder.orderNo,
-      total: newOrder.total,
-      itemsCount: newOrder.itemsCount,
-    });
-    return newOrder;
-  }, []);
+  const createStoreOrder = useCallback(
+    (order: Omit<Order, 'id'>): Order => {
+      const newOrder: Order = {
+        ...order,
+        id: `ord-${Date.now()}`,
+      };
+      setOrders((prev) => [newOrder, ...prev]);
+      runCloudSync(() => syncNewOrderToFirestore(activeStoreKey, newOrder, branding, isCustomStore));
+      logger.trackStateTransition('ORDER', 'ORDER_CREATED', {
+        orderId: newOrder.id,
+        orderNo: newOrder.orderNo,
+        total: newOrder.total,
+        itemsCount: newOrder.itemsCount,
+      });
+      return newOrder;
+    },
+    [activeStoreKey, branding, isCustomStore, runCloudSync],
+  );
 
   const applyWorkspaceSnapshot = useCallback(
     (targetKey: string, nextSnapshot: StoreWorkspaceSnapshot) => {
@@ -1438,7 +1765,25 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           stripWwwPrefix(t.customDomain) !== '—' &&
           stripWwwPrefix(t.customDomain) === stripWwwPrefix(incomingDomain),
       );
-    if (!matchedTenant) return;
+    if (!matchedTenant) {
+      let cancelled = false;
+      void resolveStoreIdByDomainFromFirestore(incomingDomain)
+        .then((binding) => {
+          if (cancelled || !binding) return;
+          if (binding.storeId !== activeStoreKey) {
+            switchStoreWorkspace(
+              { name: binding.storeName, customDomain: binding.customDomain },
+              window.location.pathname === '/' ? '/store' : undefined,
+            );
+          }
+        })
+        .catch(() => {
+          // ignore if domain not yet bound in Firestore
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
 
     const targetKey = toStoreSlugKey(matchedTenant.name);
     if (targetKey !== activeStoreKey) {
@@ -1454,54 +1799,72 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }
   }, [tenants, activeStoreKey, switchStoreWorkspace, navigate]);
 
-  const addTenant = useCallback((tenant: Omit<Tenant, 'id'>) => {
-    const id = `ten-${Date.now()}`;
-    setTenants((prev) => [{ ...tenant, id }, ...prev]);
-
-    // Pre-seed a completely empty workspace for newly provisioned tenant stores
-    try {
+  const addTenant = useCallback(
+    (tenant: Omit<Tenant, 'id'>) => {
+      const id = `ten-${Date.now()}`;
+      const created: Tenant = { ...tenant, id };
+      setTenants((prev) => [created, ...prev]);
       const targetKey = toStoreSlugKey(tenant.name);
-      const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
-        STORE_WORKSPACES_STORAGE_KEY,
-        {},
-      );
-      if (!workspaces[targetKey] && targetKey !== DEMO_STORE_KEY) {
-        workspaces[targetKey] = buildEmptyStoreWorkspace({
-          storeName: tenant.name,
-          customDomain: tenant.customDomain,
-        });
-        localStorage.setItem(STORE_WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces));
+      runCloudSync(() => syncTenantToFirestore(created, targetKey));
+
+      // Pre-seed a completely empty workspace for newly provisioned tenant stores
+      try {
+        const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
+          STORE_WORKSPACES_STORAGE_KEY,
+          {},
+        );
+        if (!workspaces[targetKey] && targetKey !== DEMO_STORE_KEY) {
+          workspaces[targetKey] = buildEmptyStoreWorkspace({
+            storeName: tenant.name,
+            customDomain: tenant.customDomain,
+          });
+          localStorage.setItem(STORE_WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces));
+        }
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      // ignore storage errors
-    }
 
-    logger.trackStateTransition('ADMIN', 'TENANT_ADDED', {
-      tenantId: id,
-      name: tenant.name,
-      plan: tenant.plan,
-    });
-  }, []);
+      logger.trackStateTransition('ADMIN', 'TENANT_ADDED', {
+        tenantId: id,
+        name: tenant.name,
+        plan: tenant.plan,
+      });
+    },
+    [runCloudSync],
+  );
 
-  const updateTenant = useCallback((tenant: Tenant) => {
-    setTenants((prev) => prev.map((t) => (t.id === tenant.id ? tenant : t)));
-    logger.trackStateTransition('ADMIN', 'TENANT_UPDATED', {
-      tenantId: tenant.id,
-      name: tenant.name,
-      status: tenant.status,
-    });
-  }, []);
+  const updateTenant = useCallback(
+    (tenant: Tenant) => {
+      setTenants((prev) => prev.map((t) => (t.id === tenant.id ? tenant : t)));
+      runCloudSync(() => syncTenantToFirestore(tenant, toStoreSlugKey(tenant.name)));
+      logger.trackStateTransition('ADMIN', 'TENANT_UPDATED', {
+        tenantId: tenant.id,
+        name: tenant.name,
+        status: tenant.status,
+      });
+    },
+    [runCloudSync],
+  );
 
-  const toggleTenantStatus = useCallback((id: string) => {
-    setTenants((prev) =>
-      prev.map((t) =>
-        t.id === id
-          ? { ...t, status: t.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' }
-          : t,
-      ),
-    );
-    logger.trackStateTransition('ADMIN', 'TENANT_STATUS_TOGGLED', { tenantId: id });
-  }, []);
+  const toggleTenantStatus = useCallback(
+    (id: string) => {
+      setTenants((prev) =>
+        prev.map((t) => {
+          if (t.id === id) {
+            const updated: Tenant = {
+              ...t,
+              status: t.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
+            };
+            runCloudSync(() => syncTenantToFirestore(updated, toStoreSlugKey(updated.name)));
+            return updated;
+          }
+          return t;
+        }),
+      );
+      logger.trackStateTransition('ADMIN', 'TENANT_STATUS_TOGGLED', { tenantId: id });
+    },
+    [runCloudSync],
+  );
 
   const deleteTenant = useCallback(
     (id: string): { ok: boolean; error?: string } => {
@@ -1513,22 +1876,29 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       const targetKey = toStoreSlugKey(target.name);
       const remainingTenants = tenants.filter((t) => t.id !== id);
       setTenants(remainingTenants);
+      runCloudSync(() => deleteTenantFromFirestore(id));
 
       if (activeStoreKey === targetKey) {
         const nextTenant = remainingTenants[0];
-        const fallbackKey = nextTenant ? toStoreSlugKey(nextTenant.name) : DEMO_STORE_KEY;
+        const fallbackKey = nextTenant
+          ? toStoreSlugKey(nextTenant.name)
+          : FRESH_BOOT_CONFIG.enabled
+            ? FRESH_BOOT_CONFIG.storeSlugKey
+            : DEMO_STORE_KEY;
         const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
           STORE_WORKSPACES_STORAGE_KEY,
           {},
         );
         const fallbackSnapshot =
           workspaces[fallbackKey] ||
-          (fallbackKey === DEMO_STORE_KEY || !nextTenant
-            ? buildDemoStoreWorkspace()
-            : buildEmptyStoreWorkspace({
+          (nextTenant
+            ? buildEmptyStoreWorkspace({
                 storeName: nextTenant.name,
                 customDomain: nextTenant.customDomain,
-              }));
+              })
+            : FRESH_BOOT_CONFIG.enabled
+              ? buildFreshBootWorkspace()
+              : buildDemoStoreWorkspace());
         applyWorkspaceSnapshot(fallbackKey, fallbackSnapshot);
       }
 
@@ -1551,7 +1921,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     },
-    [tenants, activeStoreKey, applyWorkspaceSnapshot],
+    [tenants, activeStoreKey, applyWorkspaceSnapshot, runCloudSync],
   );
 
   const addPlan = useCallback((plan: Omit<SubscriptionPlan, 'id'>) => {
@@ -1682,13 +2052,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     logger.trackStateTransition('ADMIN', 'USER_STATUS_TOGGLED', { userId: id });
   }, []);
 
-  const saveSystemSettings = useCallback((settings: SystemSettingsState) => {
-    setSystemSettings(settings);
-    logger.trackStateTransition('ADMIN', 'SYSTEM_SETTINGS_SAVED', {
-      platformName: settings.platformName,
-      rootDomain: settings.rootDomain,
-    });
-  }, []);
+  const saveSystemSettings = useCallback(
+    (settings: SystemSettingsState) => {
+      setSystemSettings(settings);
+      runCloudSync(() => syncSystemSettingsToFirestore(settings));
+      logger.trackStateTransition('ADMIN', 'SYSTEM_SETTINGS_SAVED', {
+        platformName: settings.platformName,
+        rootDomain: settings.rootDomain,
+      });
+    },
+    [runCloudSync],
+  );
 
   const loginWithCredentials = useCallback(
     (
@@ -2020,10 +2394,150 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [users, applyWorkspaceSnapshot, navigate, showToast],
   );
 
+  const syncWorkspaceToCloudNow = useCallback(async () => {
+    if (!isFirebaseVerifiedSession()) {
+      showToast('Please sign in with Google first to sync to Cloud Database.');
+      return;
+    }
+    try {
+      await syncStoreBrandingToFirestore(activeStoreKey, branding, isCustomStore);
+      const matchedTenant = tenants.find((t) => toStoreSlugKey(t.name) === activeStoreKey);
+      if (matchedTenant) {
+        await syncTenantToFirestore(matchedTenant, activeStoreKey);
+      }
+      await Promise.all([
+        ...departments.map((d) =>
+          syncDepartmentToFirestore(activeStoreKey, d, branding, isCustomStore),
+        ),
+        ...categories.map((c) =>
+          syncCategoryToFirestore(activeStoreKey, c, branding, isCustomStore),
+        ),
+        ...products.map((p) =>
+          syncProductToFirestore(activeStoreKey, p, branding, isCustomStore),
+        ),
+        ...banners.map((b) => syncBannerToFirestore(activeStoreKey, b, branding, isCustomStore)),
+        ...coupons.map((c) => syncCouponToFirestore(activeStoreKey, c, branding, isCustomStore)),
+        ...shippingMethods.map((m) =>
+          syncShippingMethodToFirestore(activeStoreKey, m, branding, isCustomStore),
+        ),
+      ]);
+      if (auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+        await syncSystemSettingsToFirestore(systemSettings);
+      }
+      showToast(`Synced ${branding.storeName} to Firebase Cloud Database`);
+    } catch (err) {
+      console.error('Manual cloud sync error:', err);
+      showToast('Cloud sync failed. Check permissions for this store.');
+    }
+  }, [
+    activeStoreKey,
+    branding,
+    isCustomStore,
+    tenants,
+    departments,
+    categories,
+    products,
+    banners,
+    coupons,
+    shippingMethods,
+    systemSettings,
+    showToast,
+  ]);
+
+  const signInWithGoogle = useCallback(
+    async (targetRoute?: AppRoute): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const result = await signInWithPopup(auth, googleProvider);
+        const fbUser = result.user;
+        const email = (fbUser.email || '').trim().toLowerCase();
+        if (!email || !fbUser.emailVerified) {
+          return { ok: false, error: 'Google account must have a verified email address.' };
+        }
+
+        const nowLabel = new Date().toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        });
+
+        const existingUser = users.find((u) => u.email.toLowerCase() === email);
+        if (existingUser && existingUser.status === 'DISABLED') {
+          await signOut(auth);
+          return {
+            ok: false,
+            error: `Account for ${existingUser.name} is currently disabled by Super Admin.`,
+          };
+        }
+
+        const isBootAdmin = email === BOOTSTRAP_ADMIN_EMAIL;
+        const resolvedRole = isBootAdmin
+          ? 'SUPER_ADMIN'
+          : existingUser?.role || 'MERCHANT';
+        const resolvedUser: PlatformUser = existingUser
+          ? {
+              ...existingUser,
+              role: resolvedRole,
+              name: fbUser.displayName?.trim() || existingUser.name,
+              lastActive: nowLabel,
+            }
+          : {
+              id: `usr-${fbUser.uid.slice(0, 12)}`,
+              name: fbUser.displayName?.trim() || email.split('@')[0] || 'Google User',
+              email,
+              role: resolvedRole,
+              tenantStore: isBootAdmin ? 'Global Platform' : branding.storeName,
+              lastActive: nowLabel,
+              status: 'ACTIVE',
+            };
+
+        setUsers((prev) => {
+          const idx = prev.findIndex((u) => u.email.toLowerCase() === email);
+          if (idx >= 0) {
+            return prev.map((u, i) => (i === idx ? resolvedUser : u));
+          }
+          return [resolvedUser, ...prev];
+        });
+        setAuthUser(resolvedUser);
+        void syncSignedInUserProfile(resolvedUser).catch((err) => {
+          console.error('Profile sync error:', err);
+        });
+
+        const requested = targetRoute || pendingRedirectRoute;
+        let destination: AppRoute =
+          resolvedUser.role === 'SUPER_ADMIN'
+            ? '/admin'
+            : resolvedUser.role === 'STAFF'
+              ? '/orders'
+              : '/merchant';
+        if (requested && requested !== '/login' && requested !== '/') {
+          const isAdminRoute = requested.startsWith('/admin');
+          if (!isAdminRoute || resolvedUser.role === 'SUPER_ADMIN') {
+            destination = requested;
+          }
+        }
+
+        setPendingRedirectRoute(null);
+        navigate(destination);
+        showToast(`Connected Google Cloud Sync as ${resolvedUser.name}`);
+        return { ok: true };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Google Sign-In was cancelled or blocked.';
+        return { ok: false, error: msg };
+      }
+    },
+    [users, branding.storeName, pendingRedirectRoute, navigate, showToast],
+  );
+
   const logout = useCallback(() => {
     const prevUser = authUser;
     setAuthUser(null);
     setPendingRedirectRoute(null);
+    if (auth.currentUser) {
+      void signOut(auth).catch(() => {
+        // ignore signOut errors
+      });
+    }
     try {
       localStorage.removeItem('gf_auth_user_v1');
     } catch {
@@ -2038,6 +2552,15 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     showToast(prevUser?.name ? `Signed out of ${prevUser.name}'s session` : 'Signed out successfully');
   }, [authUser, navigate, showToast]);
 
+  const serializedFirebaseUser = firebaseUser
+    ? {
+        uid: firebaseUser.uid,
+        email: firebaseUser.email,
+        displayName: firebaseUser.displayName,
+        emailVerified: firebaseUser.emailVerified,
+      }
+    : null;
+
   return (
     <AppStateContext.Provider
       value={{
@@ -2050,6 +2573,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         authUser,
         pendingRedirectRoute,
         setPendingRedirectRoute,
+        firebaseUser: serializedFirebaseUser,
+        firebaseAuthReady,
+        cloudSyncActive: Boolean(firebaseUser && firebaseUser.emailVerified),
+        isFreshStoreMode: FRESH_BOOT_CONFIG.enabled,
+        signInWithGoogle,
+        syncWorkspaceToCloudNow,
         loginWithCredentials,
         completeInvitedUserPassword,
         registerMerchantAccount,

@@ -16,6 +16,10 @@ export function SidebarShell({ shell, title, subtitle, children }: SidebarShellP
     isDark,
     toggleTheme,
     authUser,
+    cloudSyncActive,
+    firebaseUser,
+    signInWithGoogle,
+    syncWorkspaceToCloudNow,
     logout,
     branding,
     systemSettings,
@@ -256,6 +260,43 @@ export function SidebarShell({ shell, title, subtitle, children }: SidebarShellP
               </span>
             </div>
           </div>
+
+          {/* Cloud Database Sync Control */}
+          {cloudSyncActive ? (
+            <div className="p-gutter-sm rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-col gap-gutter-xs">
+              <div className="flex items-center justify-between gap-gutter-xs">
+                <span className="font-label text-label-md text-light-primary dark:text-dark-primary">
+                  Cloud Sync Ready
+                </span>
+                <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  cloud_done
+                </span>
+              </div>
+              {firebaseUser?.email && (
+                <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {firebaseUser.email}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void syncWorkspaceToCloudNow()}
+                className="w-full px-gutter-sm py-1.5 rounded bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary hover:bg-light-primary/20 font-label text-label-md transition-colors cursor-pointer"
+              >
+                Push Store to Cloud
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary/10 dark:bg-dark-primary/15 border border-light-primary/30 dark:border-dark-primary/30 text-light-primary dark:text-dark-primary hover:bg-light-primary/20 font-label text-label-md transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                cloud_sync
+              </span>
+              <span>Connect Google Cloud Sync</span>
+            </button>
+          )}
 
           <button
             type="button"

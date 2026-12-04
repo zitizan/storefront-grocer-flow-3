@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AppStateProvider, useAppState } from './context/AppStateContext';
 import { AnalyticsReports } from './pages/AnalyticsReports';
@@ -66,9 +67,11 @@ function AppRouter() {
 
 export default function App() {
   return (
-    <AppStateProvider>
-      <OfflineIndicator />
-      <AppRouter />
-    </AppStateProvider>
+    <ErrorBoundary>
+      <AppStateProvider>
+        <OfflineIndicator />
+        <AppRouter />
+      </AppStateProvider>
+    </ErrorBoundary>
   );
 }

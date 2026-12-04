@@ -12,6 +12,7 @@ import {
   isValidHostname,
   normalizeDomainInput,
 } from '../utils/customDomain';
+import { buildFreshHandoverEnvText } from '../utils/freshStoreConfig';
 
 export function SuperAdminPortal() {
   const {
@@ -31,6 +32,17 @@ export function SuperAdminPortal() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TenantStatus>('ALL');
   const [deleteTargetTenant, setDeleteTargetTenant] = useState<Tenant | null>(null);
+
+  // Fresh Store Customer Handover (.env) Modal
+  const [handoverTenant, setHandoverTenant] = useState<Tenant | null>(null);
+  const [hoStoreName, setHoStoreName] = useState('');
+  const [hoCustomDomain, setHoCustomDomain] = useState('');
+  const [hoWhatsapp, setHoWhatsapp] = useState('+974 5000 1234');
+  const [hoCurrency, setHoCurrency] = useState('QAR');
+  const [hoAdminName, setHoAdminName] = useState('');
+  const [hoAdminEmail, setHoAdminEmail] = useState('');
+  const [hoAdminPassword, setHoAdminPassword] = useState('ChangeMe123!');
+  const [copiedHandover, setCopiedHandover] = useState(false);
 
   // Tenant Add / Configure Modal
   const [tenantModalOpen, setTenantModalOpen] = useState(false);
@@ -282,6 +294,45 @@ export function SuperAdminPortal() {
       showToast(`Removed tenant store "${deleteTargetTenant.name}"`);
     }
     setDeleteTargetTenant(null);
+  };
+
+  const openHandoverModal = (tenant: Tenant) => {
+    const cleanDomain = tenant.customDomain && tenant.customDomain !== '—' ? tenant.customDomain : '';
+    const slug = tenant.name.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'store';
+    const host = cleanDomain ? cleanDomain.replace(/^www\./, '') : `${slug}.com`;
+    setHandoverTenant(tenant);
+    setHoStoreName(tenant.name);
+    setHoCustomDomain(cleanDomain || tenant.subdomain);
+    setHoWhatsapp('+974 5000 1234');
+    setHoCurrency('QAR');
+    setHoAdminName(`${tenant.name} Owner`);
+    setHoAdminEmail(`admin@${host}`);
+    setHoAdminPassword('ChangeMe123!');
+    setCopiedHandover(false);
+  };
+
+  const handoverEnvText = handoverTenant
+    ? buildFreshHandoverEnvText({
+        storeName: hoStoreName,
+        customDomain: hoCustomDomain,
+        whatsappNumber: hoWhatsapp,
+        currencyCode: hoCurrency,
+        adminName: hoAdminName,
+        adminEmail: hoAdminEmail,
+        adminPassword: hoAdminPassword,
+      })
+    : '';
+
+  const handleCopyHandoverEnv = async () => {
+    if (!handoverEnvText) return;
+    try {
+      await navigator.clipboard.writeText(handoverEnvText);
+      setCopiedHandover(true);
+      showToast(`Copied fresh .env handover config for ${hoStoreName}`);
+      window.setTimeout(() => setCopiedHandover(false), 2500);
+    } catch {
+      showToast('Copy failed — please copy manually from the box below.');
+    }
   };
 
   return (
@@ -569,6 +620,13 @@ export function SuperAdminPortal() {
                               }`}
                             >
                               {isActive ? 'Suspend' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openHandoverModal(tenant)}
+                              className="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md transition-colors duration-state-change cursor-pointer"
+                            >
+                              Handover (.env)
                             </button>
                             <button
                               type="button"
@@ -981,6 +1039,150 @@ export function SuperAdminPortal() {
                 className="px-gutter-md py-gutter-xs rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md cursor-pointer"
               >
                 Remove Tenant
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fresh Store Customer Handover Modal */}
+      {handoverTenant && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-gutter-md overflow-y-auto">
+          <div
+            role="dialog"
+            aria-label="Fresh Store Customer Handover"
+            className="w-full max-w-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md shadow-xl my-auto"
+          >
+            <header className="flex items-center justify-between gap-gutter-md">
+              <div>
+                <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                  Fresh Store Handover (.env) — {handoverTenant.name}
+                </h3>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Deploy a clean, zero-demo instance for your customer on their domain with all 3 portals ready.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHandoverTenant(null)}
+                aria-label="Close modal"
+                className="text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </header>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Customer Store Name
+                </span>
+                <input
+                  type="text"
+                  value={hoStoreName}
+                  onChange={(e) => setHoStoreName(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Customer Domain
+                </span>
+                <input
+                  type="text"
+                  value={hoCustomDomain}
+                  onChange={(e) => setHoCustomDomain(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  WhatsApp Number
+                </span>
+                <input
+                  type="text"
+                  value={hoWhatsapp}
+                  onChange={(e) => setHoWhatsapp(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Currency Code
+                </span>
+                <input
+                  type="text"
+                  value={hoCurrency}
+                  onChange={(e) => setHoCurrency(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Customer Owner Email
+                </span>
+                <input
+                  type="email"
+                  value={hoAdminEmail}
+                  onChange={(e) => setHoAdminEmail(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Initial Admin Password
+                </span>
+                <input
+                  type="text"
+                  value={hoAdminPassword}
+                  onChange={(e) => setHoAdminPassword(e.target.value)}
+                  className="px-gutter-sm py-1.5 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+            </div>
+
+            <div className="p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-col gap-1">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Handover Portal URLs on {hoCustomDomain || 'customer-domain.com'}
+              </span>
+              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                1. Customer Storefront: https://{hoCustomDomain || 'customer-domain.com'}/
+              </span>
+              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                2. Merchant &amp; Orders: https://{hoCustomDomain || 'customer-domain.com'}/merchant &amp; /orders
+              </span>
+              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                3. Store Admin Portal: https://{hoCustomDomain || 'customer-domain.com'}/admin
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                  Netlify / Cloud Run Environment Variables (.env)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyHandoverEnv()}
+                  className="px-gutter-sm py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md cursor-pointer"
+                >
+                  {copiedHandover ? 'Copied!' : 'Copy .env'}
+                </button>
+              </div>
+              <pre className="p-gutter-sm rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-mono text-mono-sm overflow-x-auto select-all whitespace-pre-wrap">
+                {handoverEnvText}
+              </pre>
+            </div>
+
+            <div className="flex justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <button
+                type="button"
+                onClick={() => setHandoverTenant(null)}
+                className="px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md cursor-pointer"
+              >
+                Done
               </button>
             </div>
           </div>

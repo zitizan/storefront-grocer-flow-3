@@ -14,6 +14,8 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     isDark,
     toggleTheme,
     navigate,
+    signInWithGoogle,
+    isFreshStoreMode,
     loginWithCredentials,
     completeInvitedUserPassword,
     registerMerchantAccount,
@@ -26,6 +28,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [googleLoading, setGoogleLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Invited user password setup state
@@ -60,6 +63,19 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     const res = loginWithCredentials(email, password, targetRoute);
     if (!res.ok) {
       setErrorMsg(res.error || 'Authentication failed');
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setGoogleLoading(true);
+    try {
+      const res = await signInWithGoogle(targetRoute);
+      if (!res.ok && res.error) {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -218,7 +234,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                 {mode === 'invite'
                   ? 'Set Password for Invited Email'
                   : mode === 'signin'
-                    ? 'Sign In to GrocerFlow'
+                    ? `Sign In to ${isFreshStoreMode ? branding.storeName : 'GrocerFlow'}`
                     : 'Register Merchant Store'}
               </h1>
               <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
@@ -355,56 +371,76 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
               </button>
             </form>
           ) : mode === 'signin' ? (
-            <form onSubmit={handleSignInSubmit} className="flex flex-col gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <label htmlFor="login-email" className="font-label text-label-md">
-                  Work Email Address
-                </label>
-                <input
-                  id="login-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="tariq@dailyessentials.com"
-                  className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
-                />
-              </div>
-
-              <div className="flex flex-col gap-gutter-xs">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="login-password" className="font-label text-label-md">
-                    Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="font-label text-label-md text-light-primary dark:text-dark-primary cursor-pointer"
-                  >
-                    {showPassword ? 'Hide' : 'Show'}
-                  </button>
-                </div>
-                <input
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
-                />
-              </div>
-
+            <div className="flex flex-col gap-gutter-md">
               <button
-                type="submit"
-                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity cursor-pointer"
+                type="button"
+                disabled={googleLoading}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-lg transition-colors disabled:opacity-60 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  login
+                <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  cloud_sync
                 </span>
-                <span>Sign In to Workspace</span>
+                <span>{googleLoading ? 'Connecting Google Account...' : 'Sign in with Google (Live Cloud Sync)'}</span>
               </button>
-            </form>
+
+              <div className="flex items-center gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <div className="flex-1 h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+                <span className="font-label text-label-md">or sign in with work email</span>
+                <div className="flex-1 h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+              </div>
+
+              <form onSubmit={handleSignInSubmit} className="flex flex-col gap-gutter-md">
+                <div className="flex flex-col gap-gutter-xs">
+                  <label htmlFor="login-email" className="font-label text-label-md">
+                    Work Email Address
+                  </label>
+                  <input
+                    id="login-email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={isFreshStoreMode ? 'owner@yourstore.com' : 'tariq@dailyessentials.com'}
+                    className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-gutter-xs">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="login-password" className="font-label text-label-md">
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="font-label text-label-md text-light-primary dark:text-dark-primary cursor-pointer"
+                    >
+                      {showPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    login
+                  </span>
+                  <span>Sign In to Workspace</span>
+                </button>
+              </form>
+            </div>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="flex flex-col gap-gutter-md">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
