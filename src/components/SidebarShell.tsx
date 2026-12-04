@@ -47,7 +47,7 @@ export function SidebarShell({ shell, title, subtitle, children }: SidebarShellP
               type="button"
               onClick={() => navigate('/')}
               className="flex items-center gap-gutter-sm text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
-              title="Back to GrocerFlow Landing Page"
+              title="Open Live Storefront"
             >
               <div className="w-9 h-9 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center shrink-0 overflow-hidden">
                 {isMerchant && (isDark ? branding.darkLogoUrl || branding.lightLogoUrl : branding.lightLogoUrl || branding.darkLogoUrl) ? (

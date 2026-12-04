@@ -1,8 +1,6 @@
-import { useEffect } from 'react';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AppStateProvider, useAppState } from './context/AppStateContext';
 import { AnalyticsReports } from './pages/AnalyticsReports';
-import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { MerchantDashboard } from './pages/MerchantDashboard';
 import { OrderManager } from './pages/OrderManager';
@@ -12,16 +10,7 @@ import { SystemSettings } from './pages/SystemSettings';
 import { UserManagement } from './pages/UserManagement';
 
 function AppRouter() {
-  const { route, authUser, navigate, pendingRedirectRoute } = useAppState();
-
-  const hasMerchantAccess =
-    Boolean(authUser) && (authUser?.role === 'MERCHANT' || authUser?.role === 'SUPER_ADMIN');
-
-  useEffect(() => {
-    if ((route === '/merchant' || route === '/orders') && !hasMerchantAccess) {
-      navigate('/store');
-    }
-  }, [route, hasMerchantAccess, navigate]);
+  const { route, authUser, pendingRedirectRoute } = useAppState();
 
   switch (route) {
     case '/login':
@@ -41,12 +30,12 @@ function AppRouter() {
       return <StorefrontPwa />;
     case '/merchant':
       if (!authUser || (authUser.role !== 'MERCHANT' && authUser.role !== 'SUPER_ADMIN')) {
-        return <StorefrontPwa />;
+        return <LoginPage requiredRole="MERCHANT" targetRoute="/merchant" />;
       }
       return <MerchantDashboard />;
     case '/orders':
       if (!authUser || (authUser.role !== 'MERCHANT' && authUser.role !== 'SUPER_ADMIN')) {
-        return <StorefrontPwa />;
+        return <LoginPage requiredRole="MERCHANT" targetRoute="/orders" />;
       }
       return <OrderManager />;
     case '/admin':
@@ -71,7 +60,7 @@ function AppRouter() {
       return <SystemSettings />;
     case '/':
     default:
-      return <LandingPage />;
+      return <StorefrontPwa />;
   }
 }
 
