@@ -21,6 +21,7 @@ import {
   isValidHostname,
   normalizeDomainInput,
 } from '../utils/customDomain';
+import { formatCatalogPriceInput } from '../utils/catalogCrud';
 
 type CmsTab = 'catalog' | 'banners' | 'branding' | 'coupons';
 
@@ -77,7 +78,7 @@ export function MerchantDashboard() {
   } = useAppState();
 
   const [activeTab, setActiveTab] = useState<CmsTab>('catalog');
-  const [showExtraCatalogTools, setShowExtraCatalogTools] = useState(false);
+  const [showExtraCatalogTools, setShowExtraCatalogTools] = useState(true);
 
   // Google Sheets Auto-Sync state
   const [sheetUrlInput, setSheetUrlInput] = useState(sheetSyncConfig.sheetUrl || '');
@@ -280,7 +281,10 @@ export function MerchantDashboard() {
         const res = await fetch('/api/sync-google-sheet', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sheetUrl: targetUrl }),
+          body: JSON.stringify({
+            sheetUrl: targetUrl,
+            currencyCode: branding.currencyCode || 'QAR',
+          }),
         });
         const data = (await res.json()) as {
           products?: Omit<Product, 'id'>[];
@@ -310,7 +314,14 @@ export function MerchantDashboard() {
         setIsSyncingSheet(false);
       }
     },
-    [sheetUrlInput, sheetSyncConfig, upsertProductsFromSheet, saveSheetSyncConfig, showToast],
+    [
+      sheetUrlInput,
+      branding.currencyCode,
+      sheetSyncConfig,
+      upsertProductsFromSheet,
+      saveSheetSyncConfig,
+      showToast,
+    ],
   );
 
   // Background 60-second Google Sheet & Firestore pull now runs silently at app root without flickering UI spinner
@@ -396,6 +407,11 @@ export function MerchantDashboard() {
         ? customSubcategoryInput.trim() || finalCategory
         : prodSubcategory;
     const cleanImageUrl = convertDriveUrlIfNeeded(prodImageUrl) || BANNER_PRODUCE_URL;
+    const currencyCode = branding.currencyCode || 'QAR';
+    const normalizedPrice =
+      formatCatalogPriceInput(prodPrice, currencyCode) || `${currencyCode} 18.00`;
+    const normalizedOldPrice =
+      formatCatalogPriceInput(prodOldPrice, currencyCode) || undefined;
     if (editingProduct) {
       updateProduct({
         ...editingProduct,
@@ -404,8 +420,8 @@ export function MerchantDashboard() {
         category: finalCategory,
         subcategory: finalSubcategory,
         variants: variantsList.length > 0 ? variantsList : ['Standard'],
-        basePrice: prodPrice.trim() || 'QAR 18.00',
-        oldPrice: prodOldPrice.trim() || undefined,
+        basePrice: normalizedPrice,
+        oldPrice: normalizedOldPrice,
         badge: prodBadge.trim() || undefined,
         stock: Number(prodStock) || 0,
         origin: prodOrigin.trim() || undefined,
@@ -421,8 +437,8 @@ export function MerchantDashboard() {
         category: finalCategory,
         subcategory: finalSubcategory,
         variants: variantsList.length > 0 ? variantsList : ['Standard'],
-        basePrice: prodPrice.trim() || 'QAR 18.00',
-        oldPrice: prodOldPrice.trim() || undefined,
+        basePrice: normalizedPrice,
+        oldPrice: normalizedOldPrice,
         badge: prodBadge.trim() || undefined,
         stock: Number(prodStock) || 0,
         origin: prodOrigin.trim() || undefined,
@@ -541,10 +557,10 @@ export function MerchantDashboard() {
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                {isCustomStore ? `${currencyLabel} ${grossSalesNumeric.toFixed(2)}` : '$28,940'}
+                {`${currencyLabel} ${grossSalesNumeric.toFixed(2)}`}
               </p>
               <span className="font-label text-label-md text-success tabular-nums">
-                {isCustomStore ? `${orders.length} orders` : '+11.8%'}
+                {orders.length} {orders.length === 1 ? 'order' : 'orders'}
               </span>
             </div>
           </article>
@@ -563,7 +579,7 @@ export function MerchantDashboard() {
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                {isCustomStore ? orders.length.toLocaleString() : (4175 + orders.length).toLocaleString()}
+                {orders.length.toLocaleString()}
               </p>
               <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                 {pendingOrdersCount} pending
@@ -693,7 +709,26 @@ export function MerchantDashboard() {
               })}
             </div>
 
-            <div className="flex items-center gap-gutter-sm">
+            <div className="flex flex-wrap items-center gap-gutter-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('catalog');
+                  setShowExtraCatalogTools(true);
+                  window.setTimeout(() => {
+                    document
+                      .getElementById('google-sheets-backend-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 60);
+                }}
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  table_view
+                </span>
+                <span className="font-label text-label-lg">Google Sheets Sync</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => openAddProductModal()}
@@ -2598,7 +2633,7 @@ export function MerchantDashboard() {
                     aria-label="Product Image URL"
                     value={prodImageUrl}
                     onChange={(e) => setProdImageUrl(e.target.value)}
-                    placeholder="https://example.com/product-image.jpg"
+                    placeholder="https://cdn.grocerflow.app/products/avocados.jpg"
                     className="w-full px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
                   />
                 </label>
@@ -2809,7 +2844,7 @@ export function MerchantDashboard() {
                     type="text"
                     value={bannerImageUrl}
                     onChange={(e) => setBannerImageUrl(e.target.value)}
-                    placeholder="https://example.com/banner.jpg"
+                    placeholder="https://cdn.grocerflow.app/banners/produce.jpg"
                     className="flex-1 min-w-0 px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
                   />
                   <label className="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface font-label text-label-md cursor-pointer shrink-0">

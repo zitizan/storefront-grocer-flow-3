@@ -1,31 +1,115 @@
-export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
+import { auth } from '../firebase';
+
+export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
 
 export interface GoogleWorkspaceUser {
+  uid?: string;
   email?: string | null;
   displayName?: string | null;
 }
 
-// Cache the access token in memory only (never in localStorage or sessionStorage).
+const sheetsGoogleProvider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => sheetsGoogleProvider.addScope(scope));
+sheetsGoogleProvider.setCustomParameters({
+  prompt: 'select_account consent',
+});
+
+// Cache the Google Sheets OAuth access token strictly in memory (never in localStorage or sessionStorage).
 let cachedAccessToken: string | null = null;
+let cachedWorkspaceUser: GoogleWorkspaceUser | null = null;
+let isSigningIn = false;
+
+type AuthListeners = {
+  onSuccess?: (user: GoogleWorkspaceUser, token: string) => void;
+  onFailure?: () => void;
+};
+const activeListeners = new Set<AuthListeners>();
+
+function notifyListeners() {
+  activeListeners.forEach((listener) => {
+    if (cachedAccessToken && cachedWorkspaceUser) {
+      listener.onSuccess?.(cachedWorkspaceUser, cachedAccessToken);
+    } else {
+      listener.onFailure?.();
+    }
+  });
+}
+
+function toWorkspaceUser(user: User): GoogleWorkspaceUser {
+  return {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+  };
+}
 
 export const initGoogleSheetsAuth = (
-  _onAuthSuccess?: (user: GoogleWorkspaceUser, token: string) => void,
+  onAuthSuccess?: (user: GoogleWorkspaceUser, token: string) => void,
   onAuthFailure?: () => void,
 ) => {
-  cachedAccessToken = null;
-  if (onAuthFailure) {
-    onAuthFailure();
+  const entry: AuthListeners = {
+    onSuccess: onAuthSuccess,
+    onFailure: onAuthFailure,
+  };
+  activeListeners.add(entry);
+
+  const unsubscribeFirebase = onAuthStateChanged(auth, (user) => {
+    if (user && cachedAccessToken) {
+      cachedWorkspaceUser = cachedWorkspaceUser || toWorkspaceUser(user);
+      onAuthSuccess?.(cachedWorkspaceUser, cachedAccessToken);
+    } else if (!user) {
+      cachedAccessToken = null;
+      cachedWorkspaceUser = null;
+      if (!isSigningIn) {
+        onAuthFailure?.();
+      }
+    } else if (!isSigningIn) {
+      onAuthFailure?.();
+    }
+  });
+
+  // Immediately sync caller with current in-memory state
+  if (cachedAccessToken && cachedWorkspaceUser) {
+    onAuthSuccess?.(cachedWorkspaceUser, cachedAccessToken);
+  } else {
+    onAuthFailure?.();
   }
-  return () => {};
+
+  return () => {
+    activeListeners.delete(entry);
+    unsubscribeFirebase();
+  };
 };
 
 export const signInWithGoogleForSheets = async (): Promise<{
   user: GoogleWorkspaceUser;
   accessToken: string;
 } | null> => {
-  throw new Error(
-    'Google Workspace OAuth is not configured in this environment. You can still sync public Google Sheet CSV links or export the 4-tab CSV files below.',
-  );
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, sheetsGoogleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error(
+        'Google did not return a spreadsheets access token. Please allow Google Sheets permission in the popup.',
+      );
+    }
+    cachedAccessToken = credential.accessToken;
+    cachedWorkspaceUser = toWorkspaceUser(result.user);
+    notifyListeners();
+    return {
+      user: cachedWorkspaceUser,
+      accessToken: cachedAccessToken,
+    };
+  } finally {
+    isSigningIn = false;
+  }
 };
 
 export const getGoogleSheetsAccessToken = async (): Promise<string | null> => {
@@ -34,7 +118,14 @@ export const getGoogleSheetsAccessToken = async (): Promise<string | null> => {
 
 export const signOutGoogleSheets = async (): Promise<void> => {
   cachedAccessToken = null;
+  cachedWorkspaceUser = null;
+  notifyListeners();
 };
+
+export function clearExpiredGoogleSheetsToken(): void {
+  cachedAccessToken = null;
+  notifyListeners();
+}
 
 export function extractSpreadsheetIdFromUrl(input: string): string | null {
   const trimmed = input.trim();

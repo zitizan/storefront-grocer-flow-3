@@ -1,18 +1,143 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { SidebarShell } from '../components/SidebarShell';
 import { useAppState } from '../context/AppStateContext';
-import { ANALYTICS_BY_RANGE } from '../data/initialData';
-import type { AnalyticsRange } from '../types';
+import type { AnalyticsRange, OrderStatus, PaymentChannel } from '../types';
+
+function toSlugKey(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(0, 28) || 'newstore'
+  );
+}
+
+function parseAmount(raw: string): number {
+  return parseFloat(String(raw || '').replace(/[^0-9.]/g, '')) || 0;
+}
 
 export function AnalyticsReports() {
-  const { showToast } = useAppState();
+  const { storeOrdersByKey, tenants, branding, storeCustomers, showToast } = useAppState();
   const [range, setRange] = useState<AnalyticsRange>('30d');
-  const snapshot = ANALYTICS_BY_RANGE[range];
+
+  const currencyLabel = branding.currencyCode || 'QAR';
+
+  const snapshot = useMemo(() => {
+    const allOrders = Object.values(storeOrdersByKey).flat();
+    const totalOrders = allOrders.length;
+    const totalGmv = allOrders.reduce((sum, o) => sum + parseAmount(o.total), 0);
+    const aovNumeric = totalOrders > 0 ? totalGmv / totalOrders : 0;
+
+    const waOrders = allOrders.filter((o) => o.channel === 'WhatsApp');
+    const waShare = totalOrders > 0 ? (waOrders.length / totalOrders) * 100 : 0;
+
+    const deliveredCount = allOrders.filter((o) => o.status === 'DELIVERED').length;
+    const nonCancelledCount = allOrders.filter((o) => o.status !== 'CANCELLED').length;
+    const deliveryRate =
+      nonCancelledCount > 0 ? (deliveredCount / nonCancelledCount) * 100 : 0;
+
+    const statuses: { status: OrderStatus; colorClass: string }[] = [
+      { status: 'DELIVERED', colorClass: 'bg-light-primary dark:bg-dark-primary' },
+      { status: 'OUT_FOR_DELIVERY', colorClass: 'bg-light-secondary dark:bg-dark-secondary' },
+      {
+        status: 'CONFIRMED',
+        colorClass: 'bg-light-primary-container dark:bg-dark-primary-container',
+      },
+      { status: 'PENDING_WHATSAPP', colorClass: 'bg-warning' },
+      { status: 'CANCELLED', colorClass: 'bg-light-error dark:bg-dark-error' },
+    ];
+
+    const pipeline = statuses.map(({ status, colorClass }) => {
+      const count = allOrders.filter((o) => o.status === status).length;
+      const pct = totalOrders > 0 ? (count / totalOrders) * 100 : 0;
+      return {
+        label: status,
+        count: `${count} (${pct.toFixed(1)}%)`,
+        pct: `${pct.toFixed(1)}%`,
+        widthPct: totalOrders > 0 ? Math.max(count > 0 ? 6 : 0, Math.round(pct)) : 0,
+        colorClass,
+      };
+    });
+
+    const channelDefs: { channel: PaymentChannel; label: string; textColorClass: string }[] = [
+      {
+        channel: 'WhatsApp',
+        label: 'WHATSAPP',
+        textColorClass: 'text-light-primary dark:text-dark-primary',
+      },
+      {
+        channel: 'COD',
+        label: 'COD',
+        textColorClass: 'text-light-secondary dark:text-dark-secondary',
+      },
+      {
+        channel: 'Stripe',
+        label: 'STRIPE',
+        textColorClass: 'text-light-on-surface-variant dark:text-dark-on-surface-variant',
+      },
+    ];
+
+    const channels = channelDefs.map(({ channel, label, textColorClass }) => {
+      const matching = allOrders.filter((o) => o.channel === channel);
+      const pct = totalOrders > 0 ? (matching.length / totalOrders) * 100 : 0;
+      const amount = matching.reduce((sum, o) => sum + parseAmount(o.total), 0);
+      return {
+        label,
+        pct: `${pct.toFixed(1)}%`,
+        amount: `${currencyLabel} ${amount.toFixed(2)}`,
+        textColorClass,
+      };
+    });
+
+    const topStores = tenants
+      .map((tenant) => {
+        const key = toSlugKey(tenant.name);
+        const tenantOrders = storeOrdersByKey[key] ?? [];
+        const gmv = tenantOrders.reduce((sum, o) => sum + parseAmount(o.total), 0);
+        return {
+          name: tenant.name,
+          plan: tenant.plan,
+          ordersCount: tenantOrders.length,
+          orders: tenantOrders.length.toLocaleString(),
+          gmvNumeric: gmv,
+          gmv: `${currencyLabel} ${gmv.toFixed(2)}`,
+          status: tenant.status,
+        };
+      })
+      .sort((a, b) => b.gmvNumeric - a.gmvNumeric || b.ordersCount - a.ordersCount);
+
+    const confirmedOrBeyond = allOrders.filter(
+      (o) =>
+        o.channel === 'WhatsApp' &&
+        (o.status === 'CONFIRMED' ||
+          o.status === 'OUT_FOR_DELIVERY' ||
+          o.status === 'DELIVERED'),
+    ).length;
+    const templateConversion =
+      waOrders.length > 0 ? `${((confirmedOrBeyond / waOrders.length) * 100).toFixed(1)}%` : '0.0%';
+
+    return {
+      gmv: `${currencyLabel} ${totalGmv.toFixed(2)}`,
+      gmvDelta: `${storeCustomers.length} ${storeCustomers.length === 1 ? 'customer' : 'customers'}`,
+      aov: `${currencyLabel} ${aovNumeric.toFixed(2)}`,
+      aovDelta: `${totalOrders} ${totalOrders === 1 ? 'order' : 'orders'}`,
+      whatsappShare: `${waShare.toFixed(1)}%`,
+      whatsappOrders: `${waOrders.length} ${waOrders.length === 1 ? 'order' : 'orders'}`,
+      deliveryRate: `${deliveryRate.toFixed(1)}%`,
+      deliveryDelta: `${deliveredCount} delivered`,
+      totalOrdersLabel: `${totalOrders} total`,
+      pipeline,
+      channels,
+      templateConversion,
+      topStores,
+    };
+  }, [storeOrdersByKey, tenants, currencyLabel, storeCustomers.length]);
 
   const handleExportCsv = () => {
     const rows = [
-      ['Store', 'Plan', 'Orders', 'GMV', 'Growth'],
-      ...snapshot.topStores.map((s) => [s.name, s.plan, s.orders, s.gmv, s.growth]),
+      ['Store', 'Plan', 'Orders', 'GMV', 'Status'],
+      ...snapshot.topStores.map((s) => [s.name, s.plan, s.orders, s.gmv, s.status]),
     ];
     const csvContent = rows.map((r) => r.map((v) => `"${v}"`).join(',')).join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -250,10 +375,10 @@ export function AnalyticsReports() {
         <section className="flex flex-col gap-gutter-md">
           <div>
             <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-              Top Performing Tenant Stores
+              Tenant Store Performance
             </h2>
             <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Ranked by Gross Merchandise Volume across active grocery storefronts.
+              Live order volume and Gross Merchandise Volume across active grocery storefronts.
             </p>
           </div>
 
@@ -274,40 +399,51 @@ export function AnalyticsReports() {
                     <span className="font-label text-label-md">GMV</span>
                   </th>
                   <th scope="col" className="px-gutter-md py-gutter-sm text-right text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    <span className="font-label text-label-md">Growth</span>
+                    <span className="font-label text-label-md">Status</span>
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                {snapshot.topStores.map((store) => (
-                  <tr key={store.name}>
-                    <td className="px-gutter-md py-gutter-md">
-                      <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                        {store.name}
-                      </span>
-                    </td>
-                    <td className="px-gutter-md py-gutter-md">
-                      <span className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        {store.plan}
-                      </span>
-                    </td>
-                    <td className="px-gutter-md py-gutter-md">
-                      <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                        {store.orders}
-                      </span>
-                    </td>
-                    <td className="px-gutter-md py-gutter-md">
-                      <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                        {store.gmv}
-                      </span>
-                    </td>
-                    <td className="px-gutter-md py-gutter-md text-right">
-                      <span className="font-label text-label-md tabular-nums text-success">
-                        {store.growth}
-                      </span>
+                {snapshot.topStores.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-gutter-md py-gutter-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    >
+                      No tenant stores configured yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  snapshot.topStores.map((store) => (
+                    <tr key={store.name}>
+                      <td className="px-gutter-md py-gutter-md">
+                        <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                          {store.name}
+                        </span>
+                      </td>
+                      <td className="px-gutter-md py-gutter-md">
+                        <span className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {store.plan}
+                        </span>
+                      </td>
+                      <td className="px-gutter-md py-gutter-md">
+                        <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                          {store.orders}
+                        </span>
+                      </td>
+                      <td className="px-gutter-md py-gutter-md">
+                        <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                          {store.gmv}
+                        </span>
+                      </td>
+                      <td className="px-gutter-md py-gutter-md text-right">
+                        <span className="font-label text-label-md tabular-nums text-success">
+                          {store.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

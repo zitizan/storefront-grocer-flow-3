@@ -28,7 +28,12 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'Murshid.lk@gmail.com';
+      return isVerifiedUser() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        (request.auth.token.email.lower() == 'murshid.lk@gmail.com' ||
+          request.auth.token.email == 'murshid.lk@gmail.com' ||
+          request.auth.token.email == 'Murshid.lk@gmail.com');
     }
 
     function isAdmin() {
@@ -304,7 +309,7 @@ service cloud.firestore {
     // Private Platform User Profiles (PII Isolated)
     match /platformUsers/{userUid} {
       allow get: if isValidId(userUid) && isVerifiedUser() && (request.auth.uid == userUid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(userUid) && isVerifiedUser() && isValidPlatformUser(incoming()) &&
         incoming().uid == userUid &&
         incoming().createdAt == request.time &&
@@ -326,7 +331,7 @@ service cloud.firestore {
     // Tenant Registry
     match /tenants/{tenantId} {
       allow get: if isValidId(tenantId) && isVerifiedUser() && (resource == null || existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(tenantId) && isVerifiedUser() && isValidTenant(incoming()) &&
         incoming().id == tenantId &&
         (incoming().ownerUid == request.auth.uid || isAdmin()) &&
@@ -364,7 +369,7 @@ service cloud.firestore {
     // Storefront Root & Public Catalog Subcollections
     match /stores/{storeId} {
       allow get: if isValidId(storeId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || resource.data.ownerUid == request.auth.uid || isAdmin())));
-      allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+      allow list: if resource.data.isPublic == true || isBootstrappedAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(storeId) && isVerifiedUser() && isValidStore(incoming()) &&
         incoming().storeId == storeId &&
         (incoming().ownerUid == request.auth.uid || isAdmin()) &&
@@ -531,11 +536,10 @@ service cloud.firestore {
           isStoreOwner(storeId) ||
           isAdmin()
         );
-        allow list: if isVerifiedUser() && (
+        allow list: if isBootstrappedAdmin() || (isVerifiedUser() && (
           resource.data.customerUid == request.auth.uid ||
-          resource.data.storeOwnerUid == request.auth.uid ||
-          isBootstrappedAdmin()
-        );
+          resource.data.storeOwnerUid == request.auth.uid
+        ));
         allow create: if isValidId(storeId) && isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming()) &&
           storeExists(storeId) &&
           incoming().id == orderId &&

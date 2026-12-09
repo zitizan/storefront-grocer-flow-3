@@ -170,12 +170,29 @@ export interface PlatformUser {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   role: UserRole;
   tenantStore: string;
   lastActive: string;
   status: UserStatus;
   password?: string;
   inviteToken?: string;
+}
+
+export interface StoreCustomer {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  authProvider?: 'mobile' | 'email' | 'google';
+  tenantStore: string;
+  storeKey: string;
+  status: UserStatus;
+  ordersCount: number;
+  totalSpentNumeric: number;
+  lastOrderNo?: string;
+  lastActive: string;
+  createdAt: string;
 }
 
 export interface SystemSettingsState {

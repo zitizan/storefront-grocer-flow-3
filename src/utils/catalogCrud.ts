@@ -319,3 +319,142 @@ export function ensureCategoryAndSubcategoryHierarchy(
   return categories;
 }
 
+export function formatCatalogPriceInput(raw: string, currencyCode = 'QAR'): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+    const parsed = Number.parseFloat(trimmed);
+    if (Number.isFinite(parsed)) {
+      const code = (currencyCode || 'QAR').trim() || 'QAR';
+      return `${code} ${parsed.toFixed(2)}`;
+    }
+  }
+  return trimmed;
+}
+
+export function parseCatalogPriceNumber(raw?: string): number | null {
+  if (!raw) return null;
+  const cleaned = String(raw).replace(/[^0-9.]/g, '');
+  if (!cleaned) return null;
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export interface SyncedProductEntry extends Product {
+  updatedAt?: number;
+}
+
+export function mergeSyncedCatalogProducts(
+  currentProducts: Product[],
+  syncedProducts: SyncedProductEntry[],
+  deletedIds: ReadonlySet<string> = new Set(),
+  localTimestamps: Record<string, number> = {},
+): { products: Product[]; nextTimestamps: Record<string, number> } {
+  const nextTimestamps: Record<string, number> = { ...localTimestamps };
+  const merged = currentProducts.filter((p) => {
+    if (!deletedIds.has(p.id)) return true;
+    // Keep if created/edited locally after deletion, otherwise drop
+    return Boolean(localTimestamps[p.id]);
+  });
+
+  if (syncedProducts.length === 0) {
+    return { products: merged, nextTimestamps };
+  }
+
+  const indexById = new Map<string, number>();
+  const indexByName = new Map<string, number>();
+  merged.forEach((p, idx) => {
+    indexById.set(p.id, idx);
+    indexByName.set(p.name.trim().toLowerCase(), idx);
+  });
+
+  syncedProducts.forEach((incoming) => {
+    const remoteTs = Number(incoming.updatedAt) || 0;
+    if (deletedIds.has(incoming.id) && (localTimestamps[incoming.id] || 0) >= remoteTs) {
+      return;
+    }
+
+    const { updatedAt: _omitUpdatedAt, ...cleanIncoming } = incoming;
+    const idMatchIdx = indexById.get(incoming.id);
+    const nameKey = incoming.name.trim().toLowerCase();
+    const nameMatchIdx = idMatchIdx === undefined ? indexByName.get(nameKey) : undefined;
+    const matchIdx = idMatchIdx !== undefined ? idMatchIdx : nameMatchIdx;
+
+    if (matchIdx !== undefined) {
+      const existing = merged[matchIdx];
+      const localTs = nextTimestamps[existing.id] || nextTimestamps[incoming.id] || 0;
+      if (localTs > remoteTs && remoteTs > 0) {
+        return;
+      }
+      if (localTs > 0 && remoteTs === 0) {
+        return;
+      }
+      merged[matchIdx] = {
+        ...existing,
+        ...cleanIncoming,
+        id: existing.id,
+      };
+      if (remoteTs > localTs) {
+        nextTimestamps[existing.id] = remoteTs;
+        if (incoming.id !== existing.id) {
+          nextTimestamps[incoming.id] = remoteTs;
+        }
+      }
+    } else {
+      merged.unshift(cleanIncoming);
+      if (remoteTs > 0) {
+        nextTimestamps[cleanIncoming.id] = remoteTs;
+      }
+      // Rebuild lookup indices for newly inserted item
+      merged.forEach((p, idx) => {
+        indexById.set(p.id, idx);
+        indexByName.set(p.name.trim().toLowerCase(), idx);
+      });
+    }
+  });
+
+  return { products: merged, nextTimestamps };
+}
+
+export function mergeCloudCatalogWithLocalEdits(
+  localProducts: Product[],
+  cloudProducts: Product[],
+  localTimestamps: Record<string, number>,
+  deletedIds: ReadonlySet<string> = new Set(),
+  isFirebaseVerified = false,
+): Product[] {
+  const localById = new Map(localProducts.map((p) => [p.id, p]));
+  const localByName = new Map(localProducts.map((p) => [p.name.trim().toLowerCase(), p]));
+  const seenIds = new Set<string>();
+  const result: Product[] = [];
+
+  cloudProducts.forEach((cloud) => {
+    if (deletedIds.has(cloud.id)) return;
+    const localMatch =
+      localById.get(cloud.id) || localByName.get(cloud.name.trim().toLowerCase());
+    if (localMatch && (localTimestamps[localMatch.id] || (!isFirebaseVerified && localMatch.basePrice !== cloud.basePrice))) {
+      // Preserve locally / backend-synced edits unless cloud was written by a verified Firebase session
+      if (!isFirebaseVerified || localTimestamps[localMatch.id]) {
+        result.push(localMatch);
+        seenIds.add(localMatch.id);
+        return;
+      }
+    }
+    const resolved = localMatch && !isFirebaseVerified && Object.keys(localTimestamps).length > 0
+      ? localMatch
+      : cloud;
+    result.push(resolved);
+    seenIds.add(resolved.id);
+  });
+
+  // Keep any locally created / edited products that aren't in the Firestore snapshot
+  localProducts.forEach((lp) => {
+    if (deletedIds.has(lp.id) || seenIds.has(lp.id)) return;
+    if (!isFirebaseVerified || localTimestamps[lp.id]) {
+      result.unshift(lp);
+      seenIds.add(lp.id);
+    }
+  });
+
+  return result;
+}

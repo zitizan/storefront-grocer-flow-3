@@ -14,9 +14,8 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     isDark,
     toggleTheme,
     navigate,
-    signInWithGoogle,
     isFreshStoreMode,
-    loginWithCredentials,
+    loginWithMultiMethod,
     completeInvitedUserPassword,
     registerMerchantAccount,
     logout,
@@ -25,10 +24,12 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
   } = useAppState();
 
   const [mode, setMode] = useState<'signin' | 'register' | 'invite'>('signin');
+  const [loginMethod, setLoginMethod] = useState<'email' | 'mobile'>('email');
   const [email, setEmail] = useState<string>('');
+  const [mobileNumber, setMobileNumber] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
-  const [googleLoading, setGoogleLoading] = useState<boolean>(false);
+  const [credLoading, setCredLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Invited user password setup state
@@ -57,25 +58,23 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     setErrorMsg(null);
   }, [requiredRole, targetRoute]);
 
-  const handleSignInSubmit = (e: React.FormEvent) => {
+  const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const res = loginWithCredentials(email, password, targetRoute);
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Authentication failed');
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setErrorMsg(null);
-    setGoogleLoading(true);
+    setCredLoading(true);
     try {
-      const res = await signInWithGoogle(targetRoute);
-      if (!res.ok && res.error) {
-        setErrorMsg(res.error);
+      const identifier = loginMethod === 'email' ? email : mobileNumber;
+      const res = await loginWithMultiMethod({
+        method: loginMethod,
+        identifier,
+        password,
+        targetRoute,
+      });
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Authentication failed');
       }
     } finally {
-      setGoogleLoading(false);
+      setCredLoading(false);
     }
   };
 
@@ -372,39 +371,89 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
             </form>
           ) : mode === 'signin' ? (
             <div className="flex flex-col gap-gutter-md">
-              <button
-                type="button"
-                disabled={googleLoading}
-                onClick={() => void handleGoogleSignIn()}
-                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-lg transition-colors disabled:opacity-60 cursor-pointer"
+              {/* Credential Method Switcher: Email & Password vs Mobile Number */}
+              <div
+                role="tablist"
+                aria-label="Sign-in credential method"
+                className="grid grid-cols-2 p-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant gap-gutter-xs"
               >
-                <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
-                  cloud_sync
-                </span>
-                <span>{googleLoading ? 'Connecting Google Account...' : 'Sign in with Google (Live Cloud Sync)'}</span>
-              </button>
-
-              <div className="flex items-center gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                <div className="flex-1 h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
-                <span className="font-label text-label-md">or sign in with work email</span>
-                <div className="flex-1 h-px bg-light-outline-variant dark:bg-dark-outline-variant" />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={loginMethod === 'email'}
+                  onClick={() => {
+                    setLoginMethod('email');
+                    setErrorMsg(null);
+                  }}
+                  className={`py-gutter-xs px-gutter-sm rounded-sm font-label text-label-md inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    loginMethod === 'email'
+                      ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface shadow-xs'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    mail
+                  </span>
+                  <span>Email &amp; Password</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={loginMethod === 'mobile'}
+                  onClick={() => {
+                    setLoginMethod('mobile');
+                    setErrorMsg(null);
+                  }}
+                  className={`py-gutter-xs px-gutter-sm rounded-sm font-label text-label-md inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    loginMethod === 'mobile'
+                      ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface shadow-xs'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    smartphone
+                  </span>
+                  <span>Mobile Number</span>
+                </button>
               </div>
 
-              <form onSubmit={handleSignInSubmit} className="flex flex-col gap-gutter-md">
-                <div className="flex flex-col gap-gutter-xs">
-                  <label htmlFor="login-email" className="font-label text-label-md">
-                    Work Email Address
-                  </label>
-                  <input
-                    id="login-email"
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder={isFreshStoreMode ? 'owner@yourstore.com' : 'tariq@dailyessentials.com'}
-                    className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
-                  />
-                </div>
+              <form onSubmit={(e) => void handleSignInSubmit(e)} className="flex flex-col gap-gutter-md">
+                {loginMethod === 'email' ? (
+                  <div className="flex flex-col gap-gutter-xs">
+                    <label htmlFor="login-email" className="font-label text-label-md">
+                      Work Email Address
+                    </label>
+                    <input
+                      id="login-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="owner@yourstore.com"
+                      className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-gutter-xs">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="login-mobile" className="font-label text-label-md">
+                        Mobile Number
+                      </label>
+                      <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        e.g. +974 5555 0101
+                      </span>
+                    </div>
+                    <input
+                      id="login-mobile"
+                      type="tel"
+                      required
+                      value={mobileNumber}
+                      onChange={(e) => setMobileNumber(e.target.value)}
+                      placeholder="+974 5555 0101 or 8-digit number"
+                      className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                    />
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-gutter-xs">
                   <div className="flex items-center justify-between">
@@ -432,12 +481,19 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
 
                 <button
                   type="submit"
-                  className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity cursor-pointer"
+                  disabled={credLoading}
+                  className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity disabled:opacity-60 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     login
                   </span>
-                  <span>Sign In to Workspace</span>
+                  <span>
+                    {credLoading
+                      ? 'Verifying Credentials...'
+                      : loginMethod === 'mobile'
+                        ? 'Sign In with Mobile Number'
+                        : 'Sign In to Workspace'}
+                  </span>
                 </button>
               </form>
             </div>
@@ -454,7 +510,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                     required
                     value={regName}
                     onChange={(e) => setRegName(e.target.value)}
-                    placeholder="Khalid Al-Thani"
+                    placeholder="Owner Full Name"
                     className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                   />
                 </div>
@@ -468,7 +524,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                     required
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="khalid@dohafresh.qa"
+                    placeholder="owner@yourstore.com"
                     className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                   />
                 </div>
@@ -485,7 +541,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                     required
                     value={regStoreName}
                     onChange={(e) => setRegStoreName(e.target.value)}
-                    placeholder="Doha Fresh Market"
+                    placeholder="Your Grocery Store"
                     className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                   />
                 </div>
@@ -560,7 +616,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                   </span>
                 </div>
                 <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Customers sign in on the storefront with their Qatar (+974) mobile number and 4-digit PIN for WhatsApp checkout and order tracking. Customers cannot access Merchant or Super Admin routes.
+                  Customers can sign in on the storefront with Google, Email &amp; Password, or their Qatar (+974) mobile number and 4-digit PIN for WhatsApp checkout and order tracking. Customers cannot access Merchant or Super Admin routes.
                 </span>
               </div>
 

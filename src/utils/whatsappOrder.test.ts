@@ -5,6 +5,7 @@ import {
   buildWhatsAppOrderUrl,
   formatShareBasketMessage,
   formatWhatsAppOrderMessage,
+  generateOrderNumber,
   sanitizeWhatsAppPhone,
   type WhatsAppOrderPayload,
 } from './whatsappOrder';
@@ -103,3 +104,14 @@ test('formatShareBasketMessage and buildShareBasketWhatsAppUrl format a shareabl
     }),
   );
 });
+
+test('generateOrderNumber creates #ORD-TIME DATE format with padded fields', () => {
+  const sampleDate = new Date(2026, 11, 5, 8, 4, 9);
+  const orderNo = generateOrderNumber(sampleDate);
+  assert.equal(orderNo, '#ORD-08:04:09 05-12-2026');
+  assert.ok(orderNo.length <= 40);
+
+  const afternoonDate = new Date(2026, 0, 19, 17, 35, 52);
+  assert.equal(generateOrderNumber(afternoonDate), '#ORD-17:35:52 19-01-2026');
+});
+

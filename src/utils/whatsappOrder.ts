@@ -6,6 +6,21 @@ export interface WhatsAppCartItem {
   qty: number;
 }
 
+/**
+ * Generates a human-readable, timestamped order reference in the format
+ * `#ORD-HH:MM:SS DD-MM-YYYY` (24 characters, within the 40-char Firestore limit).
+ */
+export function generateOrderNumber(date: Date = new Date()): string {
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const hours = pad2(date.getHours());
+  const minutes = pad2(date.getMinutes());
+  const seconds = pad2(date.getSeconds());
+  const day = pad2(date.getDate());
+  const month = pad2(date.getMonth() + 1);
+  const year = date.getFullYear();
+  return `#ORD-${hours}:${minutes}:${seconds} ${day}-${month}-${year}`;
+}
+
 export interface WhatsAppOrderPayload {
   orderNo: string;
   storeName: string;

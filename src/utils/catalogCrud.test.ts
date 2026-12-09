@@ -7,7 +7,11 @@ import {
   deleteCatalogCategory,
   deleteCatalogCategoryWithProducts,
   ensureCategoryAndSubcategoryHierarchy,
+  formatCatalogPriceInput,
   getSubcategoriesForCategory,
+  mergeCloudCatalogWithLocalEdits,
+  mergeSyncedCatalogProducts,
+  parseCatalogPriceNumber,
   removeSubcategoryFromCategory,
   renameSubcategoryInCategory,
   updateCatalogCategory,
@@ -177,5 +181,89 @@ test('getSubcategoriesForCategory and ensureCategoryAndSubcategoryHierarchy link
   assert.equal(withNewCat.length, 2);
   assert.equal(withNewCat[0].name, 'Gourmet Deli & Cheese');
   assert.deepEqual(withNewCat[0].subcategories, ['Imported Cheeses']);
+});
+
+test('formatCatalogPriceInput normalizes numeric inputs with store currency while preserving formatted prices', () => {
+  assert.equal(formatCatalogPriceInput('25', 'QAR'), 'QAR 25.00');
+  assert.equal(formatCatalogPriceInput('19.5', 'QAR'), 'QAR 19.50');
+  assert.equal(formatCatalogPriceInput('0', 'QAR'), 'QAR 0.00');
+  assert.equal(formatCatalogPriceInput('USD 12.50', 'QAR'), 'USD 12.50');
+  assert.equal(formatCatalogPriceInput('$4.50 / kg', 'QAR'), '$4.50 / kg');
+  assert.equal(formatCatalogPriceInput('   ', 'QAR'), '');
+
+  assert.equal(parseCatalogPriceNumber('QAR 25.00'), 25);
+  assert.equal(parseCatalogPriceNumber('QAR 0.00'), 0);
+  assert.equal(parseCatalogPriceNumber(''), null);
+});
+
+test('mergeSyncedCatalogProducts merges newer remote prices without clobbering newer local edits', () => {
+  const base: Product[] = [
+    {
+      id: 'prd-1',
+      name: 'Organic Hass Avocados',
+      sku: 'GF-PRD-104',
+      category: 'Fruits & Vegetables',
+      variants: ['500g'],
+      basePrice: 'QAR 22.00',
+      stock: 40,
+      available: true,
+      description: 'Fresh organic avocados',
+    },
+    {
+      id: 'prd-2',
+      name: 'Sweet Red Strawberries',
+      sku: 'GF-PRD-105',
+      category: 'Fruits & Vegetables',
+      variants: ['400g'],
+      basePrice: 'QAR 25.00',
+      stock: 30,
+      available: true,
+      description: 'Fresh strawberries',
+    },
+  ];
+
+  const synced = [
+    { ...base[0], basePrice: 'QAR 31.00', updatedAt: 2000 },
+    { ...base[1], basePrice: 'QAR 19.00', updatedAt: 1000 },
+  ];
+
+  const res = mergeSyncedCatalogProducts(base, synced, new Set(), { 'prd-2': 5000 });
+  assert.equal(res.products[0].basePrice, 'QAR 31.00');
+  assert.equal(res.products[1].basePrice, 'QAR 25.00');
+  assert.equal(res.nextTimestamps['prd-1'], 2000);
+  assert.equal(res.nextTimestamps['prd-2'], 5000);
+});
+
+test('mergeCloudCatalogWithLocalEdits prevents stale Firestore snapshot from reverting unverified local price edits', () => {
+  const local: Product[] = [
+    {
+      id: 'prd-1',
+      name: 'Organic Hass Avocados',
+      sku: 'GF-PRD-104',
+      category: 'Fruits & Vegetables',
+      variants: ['500g'],
+      basePrice: 'QAR 35.00',
+      stock: 40,
+      available: true,
+      description: 'Edited locally',
+    },
+  ];
+  const staleCloud: Product[] = [
+    {
+      ...local[0],
+      basePrice: 'QAR 22.00',
+      description: 'Old cloud value',
+    },
+  ];
+
+  const merged = mergeCloudCatalogWithLocalEdits(
+    local,
+    staleCloud,
+    { 'prd-1': 123456 },
+    new Set(),
+    false,
+  );
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].basePrice, 'QAR 35.00');
 });
 

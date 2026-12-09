@@ -232,9 +232,9 @@ export function OrderManager() {
                                   : 'border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-gutter-sm">
+                              <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
                                 <span
-                                  className={`font-mono text-mono-sm ${
+                                  className={`font-mono text-mono-sm break-words ${
                                     isSelected
                                       ? 'text-light-primary dark:text-dark-primary'
                                       : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
@@ -242,7 +242,7 @@ export function OrderManager() {
                                 >
                                   {order.orderNo}
                                 </span>
-                                <span className="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                                <span className="font-title text-title-md tabular-nums text-light-on-surface dark:text-dark-on-surface shrink-0">
                                   {order.total}
                                 </span>
                               </div>
@@ -353,8 +353,8 @@ export function OrderManager() {
           {selectedOrder ? (
             <aside className="xl:col-span-4 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md">
               <header className="flex flex-col gap-gutter-xs border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md">
-                <div className="flex items-center justify-between gap-gutter-sm">
-                  <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                  <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary break-words">
                     {selectedOrder.orderNo}
                   </span>
                   <span

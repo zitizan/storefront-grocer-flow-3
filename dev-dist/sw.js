@@ -78,14 +78,14 @@ define(['./workbox-43e44e5a'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.q14eaoqoi"
+    "revision": "0.8c685o1b65g"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
     denylist: [/^\/api\//]
   }));
-  workbox.registerRoute(/\/api\/(?:sync-google-sheet|google-sheet-demo\.csv|domains\/.*|google-sheets\/.*)/i, new workbox.NetworkOnly(), 'GET');
+  workbox.registerRoute(/\/api\/(?:sync-google-sheet|google-sheet-demo\.csv|domains\/.*|google-sheets\/.*|store-sync\/.*)/i, new workbox.NetworkOnly(), 'GET');
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "google-fonts-cache",
     plugins: [new workbox.ExpirationPlugin({

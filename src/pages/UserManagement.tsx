@@ -1,13 +1,18 @@
 import { useMemo, useState } from 'react';
 import { SidebarShell } from '../components/SidebarShell';
 import { useAppState } from '../context/AppStateContext';
-import type { PlatformUser, UserRole } from '../types';
+import type { PlatformUser, StoreCustomer, UserRole } from '../types';
 
 function createRandomPassword(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(10);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  }
   let result = '';
   for (let i = 0; i < 10; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+    const idx = bytes[i] ? bytes[i] % chars.length : Math.floor(Math.random() * chars.length);
+    result += chars.charAt(idx);
   }
   return result;
 }
@@ -16,9 +21,14 @@ export function UserManagement() {
   const {
     authUser,
     users,
+    storeCustomers,
+    toggleStoreCustomerStatus,
+    deleteStoreCustomer,
+    storeOrdersByKey,
+    branding,
     tenants,
     inviteUser,
-    setUserPassword,
+    updateUserCredentials,
     deleteUser,
     toggleUserStatus,
     showToast,
@@ -29,20 +39,62 @@ export function UserManagement() {
 
   const [invName, setInvName] = useState('');
   const [invEmail, setInvEmail] = useState('');
+  const [invPhone, setInvPhone] = useState('');
   const [invPassword, setInvPassword] = useState('');
   const [invShowPassword, setInvShowPassword] = useState(false);
   const [invRole, setInvRole] = useState<UserRole>('MERCHANT');
   const [invStore, setInvStore] = useState(tenants[0]?.name ?? 'Daily Essentials');
   const [invError, setInvError] = useState<string | null>(null);
 
-  // Set / Reset Password Modal
+  // Set / Edit Credentials Modal (Password & Mobile Number)
   const [passwordTargetUser, setPasswordTargetUser] = useState<PlatformUser | null>(null);
+  const [editUserPhone, setEditUserPhone] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
-  // Delete User Confirmation Modal
+  // Delete User / Customer Confirmation Modals
   const [deleteTargetUser, setDeleteTargetUser] = useState<PlatformUser | null>(null);
+  const [deleteTargetCustomer, setDeleteTargetCustomer] = useState<StoreCustomer | null>(null);
+
+  const allOrders = useMemo(
+    () => Object.values(storeOrdersByKey).flat(),
+    [storeOrdersByKey],
+  );
+
+  const enrichedCustomers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return storeCustomers
+      .map((customer) => {
+        const phoneKey = customer.phone.replace(/\D/g, '').slice(-8);
+        const matchedOrders = allOrders.filter(
+          (o) => phoneKey && o.phone.replace(/\D/g, '').slice(-8) === phoneKey,
+        );
+        const liveOrdersCount =
+          matchedOrders.length > 0 ? matchedOrders.length : customer.ordersCount;
+        const liveSpent =
+          matchedOrders.length > 0
+            ? matchedOrders.reduce(
+                (sum, o) => sum + (parseFloat(String(o.total).replace(/[^0-9.]/g, '')) || 0),
+                0,
+              )
+            : customer.totalSpentNumeric;
+        return {
+          ...customer,
+          liveOrdersCount,
+          liveSpent,
+          latestOrderNo: matchedOrders[0]?.orderNo || customer.lastOrderNo,
+        };
+      })
+      .filter(
+        (c) =>
+          !q ||
+          c.name.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          (c.email && c.email.toLowerCase().includes(q)) ||
+          c.tenantStore.toLowerCase().includes(q),
+      );
+  }, [storeCustomers, allOrders, searchQuery]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -51,15 +103,18 @@ export function UserManagement() {
         !q ||
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
+        (u.phone && u.phone.toLowerCase().includes(q)) ||
         u.tenantStore.toLowerCase().includes(q);
       const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
       return matchesQuery && matchesRole;
     });
   }, [users, searchQuery, roleFilter]);
 
+  const activeCustomersCount = storeCustomers.filter((c) => c.status === 'ACTIVE').length;
   const activeAccounts = users.filter((u) => u.status === 'ACTIVE').length;
   const merchantStaffCount = users.filter((u) => u.role !== 'SUPER_ADMIN').length;
   const superAdminCount = users.filter((u) => u.role === 'SUPER_ADMIN').length;
+  const currencyLabel = branding.currencyCode || 'QAR';
 
   const getInviteLink = (user: PlatformUser): string | null => {
     if (!user.inviteToken) return null;
@@ -79,6 +134,7 @@ export function UserManagement() {
   const openInviteModal = () => {
     setInvName('');
     setInvEmail('');
+    setInvPhone('');
     setInvPassword('');
     setInvShowPassword(false);
     setInvRole('MERCHANT');
@@ -89,6 +145,7 @@ export function UserManagement() {
 
   const openPasswordModal = (user: PlatformUser) => {
     setPasswordTargetUser(user);
+    setEditUserPhone(user.phone || '');
     setNewPassword('');
     setShowNewPassword(false);
     setPasswordError(null);
@@ -105,6 +162,7 @@ export function UserManagement() {
     const res = inviteUser({
       name: invName.trim(),
       email: invEmail.trim(),
+      phone: invPhone.trim() || undefined,
       role: invRole,
       tenantStore: invRole === 'SUPER_ADMIN' ? 'Global Platform' : invStore,
       password: invPassword.trim() || undefined,
@@ -117,7 +175,7 @@ export function UserManagement() {
 
     setInviteOpen(false);
     if (res.user.password) {
-      showToast(`Invited ${res.user.email} with password ready for sign in`);
+      showToast(`Invited ${res.user.email} with credentials ready for sign in`);
     } else {
       showToast(`Invited ${res.user.email} — set a password or share setup link`);
       openPasswordModal(res.user);
@@ -128,14 +186,28 @@ export function UserManagement() {
     e.preventDefault();
     if (!passwordTargetUser) return;
     setPasswordError(null);
-    const res = setUserPassword(passwordTargetUser.id, newPassword);
-    if (!res.ok) {
-      setPasswordError(res.error || 'Could not update password.');
+
+    const trimmedPassword = newPassword.trim();
+    const trimmedPhone = editUserPhone.trim();
+    const phoneChanged = trimmedPhone !== (passwordTargetUser.phone || '').trim();
+
+    if (!trimmedPassword && !phoneChanged) {
+      setPasswordError('Enter a new password or update the mobile number.');
       return;
     }
-    showToast(`Password updated for ${passwordTargetUser.email}`);
+
+    const res = updateUserCredentials(passwordTargetUser.id, {
+      ...(trimmedPassword ? { password: trimmedPassword } : {}),
+      ...(phoneChanged ? { phone: trimmedPhone } : {}),
+    });
+    if (!res.ok) {
+      setPasswordError(res.error || 'Could not update credentials.');
+      return;
+    }
+    showToast(`Login credentials updated for ${passwordTargetUser.email}`);
     setPasswordTargetUser(null);
     setNewPassword('');
+    setEditUserPhone('');
   };
 
   const handleConfirmDeleteUser = () => {
@@ -153,7 +225,7 @@ export function UserManagement() {
     <SidebarShell
       shell="admin"
       title="User Management"
-      subtitle="Platform administrators, merchant owners & store staff accounts"
+      subtitle="Storefront customers, platform administrators, merchants & staff"
     >
       <main className="flex-1 p-page-margin pb-24 flex flex-col gap-section max-w-7xl w-full mx-auto">
         {/* 3-Column Role Summary KPIs */}
@@ -161,7 +233,29 @@ export function UserManagement() {
           <article className="h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
             <header className="flex items-center justify-between gap-gutter-sm">
               <h2 className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Total Accounts
+                Storefront Customers
+              </h2>
+              <span
+                className="material-symbols-outlined text-light-primary dark:text-dark-primary text-title-lg"
+                aria-hidden="true"
+              >
+                person_check
+              </span>
+            </header>
+            <div className="flex items-center justify-between gap-gutter-sm">
+              <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                {storeCustomers.length}
+              </p>
+              <span className="font-label text-label-md text-success tabular-nums">
+                {activeCustomersCount} active
+              </span>
+            </div>
+          </article>
+
+          <article className="h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header className="flex items-center justify-between gap-gutter-sm">
+              <h2 className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Platform Team &amp; Admins
               </h2>
               <span
                 className="material-symbols-outlined text-light-primary dark:text-dark-primary text-title-lg"
@@ -174,8 +268,8 @@ export function UserManagement() {
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
                 {users.length}
               </p>
-              <span className="font-label text-label-md text-success tabular-nums">
-                {activeAccounts} active
+              <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                {merchantStaffCount} team · {superAdminCount} admin
               </span>
             </div>
           </article>
@@ -183,47 +277,183 @@ export function UserManagement() {
           <article className="h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
             <header className="flex items-center justify-between gap-gutter-sm">
               <h2 className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Merchants &amp; Staff
+                Customer Orders Synced
               </h2>
               <span
                 className="material-symbols-outlined text-light-primary dark:text-dark-primary text-title-lg"
                 aria-hidden="true"
               >
-                storefront
+                shopping_bag
               </span>
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                {merchantStaffCount}
+                {allOrders.length}
               </p>
               <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                {tenants.length} stores
-              </span>
-            </div>
-          </article>
-
-          <article className="h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
-            <header className="flex items-center justify-between gap-gutter-sm">
-              <h2 className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Super Admins
-              </h2>
-              <span
-                className="material-symbols-outlined text-light-primary dark:text-dark-primary text-title-lg"
-                aria-hidden="true"
-              >
-                admin_panel_settings
-              </span>
-            </header>
-            <div className="flex items-center justify-between gap-gutter-sm">
-              <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                {superAdminCount}
-              </p>
-              <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Global access
+                {activeAccounts} active staff · {tenants.length} {tenants.length === 1 ? 'store' : 'stores'}
               </span>
             </div>
           </article>
         </div>
+
+        {/* Storefront Customers Directory (Auto-populated on signup & orders) */}
+        <section className="flex flex-col gap-gutter-md">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
+            <div>
+              <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+                Storefront Customers
+              </h2>
+              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Shoppers who sign up or place orders on the storefront appear here automatically.
+              </p>
+            </div>
+            <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary self-start sm:self-center">
+              {enrichedCustomers.length} {enrichedCustomers.length === 1 ? 'customer' : 'customers'}
+            </span>
+          </div>
+
+          <div className="bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-light-surface-container-low dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant">
+                <tr>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Customer &amp; Credentials</span>
+                  </th>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Store</span>
+                  </th>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Orders &amp; Spend</span>
+                  </th>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Last Active</span>
+                  </th>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Status</span>
+                  </th>
+                  <th scope="col" className="px-gutter-md py-gutter-sm text-right text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <span className="font-label text-label-md">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {enrichedCustomers.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-gutter-md py-gutter-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                    >
+                      {storeCustomers.length === 0
+                        ? 'No storefront customers yet. Customers will appear here automatically when they sign up or place an order.'
+                        : 'No storefront customers match your search query.'}
+                    </td>
+                  </tr>
+                ) : (
+                  enrichedCustomers.map((customer) => {
+                    const isActive = customer.status === 'ACTIVE';
+                    return (
+                      <tr
+                        key={customer.id}
+                        className="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change"
+                      >
+                        <td className="px-gutter-md py-gutter-md">
+                          <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-gutter-xs flex-wrap">
+                              <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+                                {customer.name}
+                              </span>
+                              <span className="font-label text-label-sm px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {customer.authProvider === 'google'
+                                  ? 'Google'
+                                  : customer.authProvider === 'email'
+                                    ? 'Email'
+                                    : 'Mobile'}
+                              </span>
+                            </div>
+                            {customer.phone && (
+                              <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                                {customer.phone}
+                              </span>
+                            )}
+                            {customer.email && (
+                              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                                {customer.email}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-gutter-md py-gutter-md">
+                          <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                            {customer.tenantStore}
+                          </span>
+                        </td>
+                        <td className="px-gutter-md py-gutter-md">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
+                              {customer.liveOrdersCount}{' '}
+                              {customer.liveOrdersCount === 1 ? 'order' : 'orders'} ·{' '}
+                              {currencyLabel} {customer.liveSpent.toFixed(2)}
+                            </span>
+                            {customer.latestOrderNo && (
+                              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                                Latest: {customer.latestOrderNo}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-gutter-md py-gutter-md">
+                          <span className="font-body text-body-md tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {customer.lastActive}
+                          </span>
+                        </td>
+                        <td className="px-gutter-md py-gutter-md">
+                          <span
+                            role="status"
+                            className={`inline-flex items-center px-gutter-sm py-gutter-xs rounded-full ${
+                              isActive
+                                ? 'bg-success-container text-on-success-container'
+                                : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
+                            }`}
+                          >
+                            <span className="font-label text-label-md">{customer.status}</span>
+                          </span>
+                        </td>
+                        <td className="px-gutter-md py-gutter-md text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-gutter-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                toggleStoreCustomerStatus(customer.id);
+                                showToast(
+                                  `Customer ${customer.name} ${isActive ? 'disabled' : 'enabled'}`,
+                                );
+                              }}
+                              className={`px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer ${
+                                isActive
+                                  ? 'text-warning hover:bg-warning-container'
+                                  : 'text-success hover:bg-success-container'
+                              }`}
+                            >
+                              {isActive ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTargetCustomer(customer)}
+                              className="px-gutter-sm py-gutter-xs rounded border border-light-error/40 dark:border-dark-error/40 text-light-error dark:text-dark-error hover:bg-light-error-container dark:hover:bg-dark-error-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
 
         {/* Users Directory & Role Controls */}
         <section className="flex flex-col gap-gutter-md">
@@ -249,7 +479,7 @@ export function UserManagement() {
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name or email..."
+                  placeholder="Search name, email, or mobile..."
                   className="pl-10 pr-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface font-body text-body-md focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
                 />
               </div>
@@ -300,7 +530,7 @@ export function UserManagement() {
               <thead className="bg-light-surface-container-low dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant">
                 <tr>
                   <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    <span className="font-label text-label-md">User &amp; Email</span>
+                    <span className="font-label text-label-md">User, Email &amp; Mobile</span>
                   </th>
                   <th scope="col" className="px-gutter-md py-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     <span className="font-label text-label-md">Role</span>
@@ -355,6 +585,11 @@ export function UserManagement() {
                             <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                               {user.email}
                             </span>
+                            {user.phone && (
+                              <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary">
+                                {user.phone}
+                              </span>
+                            )}
                             {isPasswordPending && (
                               <span className="font-label text-label-sm text-warning">
                                 Password pending — set password or share setup link
@@ -411,7 +646,7 @@ export function UserManagement() {
                               onClick={() => openPasswordModal(user)}
                               className="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              Set Password
+                              Credentials
                             </button>
                             {canModify && (
                               <>
@@ -495,7 +730,7 @@ export function UserManagement() {
                   type="text"
                   value={invName}
                   onChange={(e) => setInvName(e.target.value)}
-                  placeholder="Samira Al-Mansoor"
+                  placeholder="Full Name"
                   className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                 />
               </label>
@@ -509,7 +744,20 @@ export function UserManagement() {
                   type="email"
                   value={invEmail}
                   onChange={(e) => setInvEmail(e.target.value)}
-                  placeholder="samira@dailyessentials.com"
+                  placeholder="user@store.com"
+                  className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Mobile Number (Optional)
+                </span>
+                <input
+                  type="tel"
+                  value={invPhone}
+                  onChange={(e) => setInvPhone(e.target.value)}
+                  placeholder="+974 5555 0101"
                   className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
                 />
               </label>
@@ -606,17 +854,17 @@ export function UserManagement() {
         </div>
       )}
 
-      {/* Set Password / Share Invite Link Modal */}
+      {/* Edit Login Credentials (Mobile & Password) / Share Invite Link Modal */}
       {passwordTargetUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-gutter-md">
           <div
             role="dialog"
-            aria-label="Set Password for Email"
+            aria-label="Edit Login Credentials"
             className="w-full max-w-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md shadow-xl"
           >
             <header className="flex items-center justify-between">
               <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                Set Password for Email
+                Edit Login Credentials
               </h3>
               <button
                 type="button"
@@ -677,12 +925,25 @@ export function UserManagement() {
             )}
 
             <form onSubmit={handleSavePassword} className="flex flex-col gap-gutter-md">
+              <label className="flex flex-col gap-gutter-xs">
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Mobile Number (Optional — enables mobile sign-in)
+                </span>
+                <input
+                  type="tel"
+                  value={editUserPhone}
+                  onChange={(e) => setEditUserPhone(e.target.value)}
+                  placeholder="+974 5555 0101"
+                  className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
+                />
+              </label>
+
               <div className="flex flex-col gap-gutter-xs">
                 <div className="flex items-center justify-between gap-gutter-sm">
                   <label htmlFor="user-new-password" className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {getInviteLink(passwordTargetUser)
                       ? 'Option 2: Set Password Directly'
-                      : 'New Password for Email'}
+                      : 'New Password (leave blank to keep current)'}
                   </label>
                   <div className="flex items-center gap-gutter-sm">
                     <button
@@ -706,8 +967,6 @@ export function UserManagement() {
                 </div>
                 <input
                   id="user-new-password"
-                  required
-                  minLength={4}
                   type={showNewPassword ? 'text' : 'password'}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -728,7 +987,7 @@ export function UserManagement() {
                   type="submit"
                   className="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md cursor-pointer"
                 >
-                  Save Password
+                  Save Credentials
                 </button>
               </div>
             </form>
@@ -780,6 +1039,59 @@ export function UserManagement() {
                 className="px-gutter-md py-gutter-xs rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md cursor-pointer"
               >
                 Remove User
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Remove Customer Confirmation Modal */}
+      {deleteTargetCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-gutter-md">
+          <div
+            role="dialog"
+            aria-label="Remove Storefront Customer"
+            className="w-full max-w-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md shadow-xl"
+          >
+            <header className="flex items-center justify-between">
+              <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                Remove Storefront Customer
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetCustomer(null)}
+                aria-label="Close modal"
+                className="text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </header>
+
+            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Are you sure you want to remove <strong>{deleteTargetCustomer.name}</strong> (
+              <span className="font-mono text-mono-sm">{deleteTargetCustomer.phone}</span>) from{' '}
+              <strong>{deleteTargetCustomer.tenantStore}</strong>?
+            </p>
+
+            <div className="flex justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetCustomer(null)}
+                className="px-gutter-md py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deleteStoreCustomer(deleteTargetCustomer.id);
+                  showToast(`Removed customer ${deleteTargetCustomer.name}`);
+                  setDeleteTargetCustomer(null);
+                }}
+                className="px-gutter-md py-gutter-xs rounded bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error font-label text-label-md cursor-pointer"
+              >
+                Remove Customer
               </button>
             </div>
           </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useAppState } from '../context/AppStateContext';
 import { POPULAR_STOREFRONT_PRODUCTS } from '../data/storefrontData';
 import {
+  clearExpiredGoogleSheetsToken,
   extractSpreadsheetIdFromUrl,
   getGoogleSheetsAccessToken,
   type GoogleWorkspaceUser,
@@ -9,12 +10,21 @@ import {
   signInWithGoogleForSheets,
   signOutGoogleSheets,
 } from '../services/googleSheetsWorkspace';
-
-type SheetPreviewTab =
-  | 'Products_Catalog'
-  | 'Categories_Hierarchy'
-  | 'Orders_Ledger'
-  | 'Store_Settings';
+import {
+  buildCategoriesSheetRows,
+  buildDepartmentsSheetRows,
+  buildOrdersSheetRows,
+  buildProductsSheetRows,
+  buildSpreadsheetMlWorkbook,
+  buildStoreSettingsSheetRows,
+  buildSubcategoriesSheetRows,
+  rowsToCsvText,
+  type SheetBackendTab,
+  type SheetCategoryInput,
+  type SheetDepartmentInput,
+  type SheetProductInput,
+  type SheetSubcategoryRow,
+} from '../utils/sheetWorkbook';
 
 export function GoogleSheetsBackendManager({
   sheetUrlInput,
@@ -29,13 +39,14 @@ export function GoogleSheetsBackendManager({
 }) {
   const {
     products,
+    departments,
     categories,
     orders,
     branding,
     isCustomStore,
     sheetSyncConfig,
     saveSheetSyncConfig,
-    upsertProductsFromSheet,
+    upsertCatalogFromSheet,
     showToast,
   } = useAppState();
 
@@ -50,7 +61,7 @@ export function GoogleSheetsBackendManager({
   const [confirmPushOpen, setConfirmPushOpen] = useState<boolean>(false);
   const [showSchemaPreview, setShowSchemaPreview] = useState<boolean>(true);
   const [activePreviewTab, setActivePreviewTab] =
-    useState<SheetPreviewTab>('Products_Catalog');
+    useState<SheetBackendTab>('Products_Catalog');
   const [apiStatusMessage, setApiStatusMessage] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -70,11 +81,27 @@ export function GoogleSheetsBackendManager({
     return () => unsubscribe();
   }, []);
 
-  // Merge Merchant CMS products + Popular Storefront products (only for demo store)
-  const fullStoreProducts = useMemo(() => {
-    const normalizedMerchant = products.map((p) => ({
+  const deptByCategory = useMemo(() => {
+    const map = new Map<string, string>();
+    categories.forEach((c) => {
+      map.set(c.name.trim().toLowerCase(), c.department);
+    });
+    return map;
+  }, [categories]);
+
+  const totalSubcategoriesCount = useMemo(
+    () => categories.reduce((sum, c) => sum + c.subcategories.length, 0),
+    [categories],
+  );
+
+  // Build complete product export list enriched with Department + all fields (price, oldPrice, stock, pic link, etc.)
+  const fullStoreProducts = useMemo<SheetProductInput[]>(() => {
+    const normalizedMerchant: SheetProductInput[] = products.map((p) => ({
       sku: p.sku,
       name: p.name,
+      department:
+        deptByCategory.get(p.category.trim().toLowerCase()) ||
+        (p.category === 'Produce' ? 'Fresh & Daily Staples' : 'Fresh & Daily Staples'),
       category: p.category,
       subcategory: p.subcategory || '',
       variants: p.variants,
@@ -93,28 +120,32 @@ export function GoogleSheetsBackendManager({
       return normalizedMerchant;
     }
 
-    const seenNames = new Set(products.map((p) => p.name.toLowerCase()));
-    const storefrontExtras = POPULAR_STOREFRONT_PRODUCTS.filter(
-      (sp) => !seenNames.has(sp.name.toLowerCase()),
-    ).map((sp, idx) => ({
-      sku: `GF-STR-${200 + idx}`,
-      name: sp.name,
-      category: sp.category || sp.sub || 'Fruits & Vegetables',
-      subcategory: sp.sub || 'Fresh Produce',
-      variants: [sp.unit],
-      basePrice: `QAR ${sp.price.toFixed(2)}`,
-      oldPrice: sp.oldPrice ? `QAR ${sp.oldPrice.toFixed(2)}` : '',
-      badge: sp.badge || '',
-      stock: 80,
-      available: true,
-      origin: 'Doha Local & Organic Farms, Qatar',
-      nutritionNote: 'Chilled 4°C • Certified Halal',
-      imageUrl: sp.img,
-      description: `Fresh ${sp.name} (${sp.unit}) available on ${branding.storeName}.`,
-    }));
+    const seenNames = new Set(products.map((p) => p.name.trim().toLowerCase()));
+    const storefrontExtras: SheetProductInput[] = POPULAR_STOREFRONT_PRODUCTS.filter(
+      (sp) => !seenNames.has(sp.name.trim().toLowerCase()),
+    ).map((sp, idx) => {
+      const cat = sp.category || sp.sub || 'Fruits & Vegetables';
+      return {
+        sku: `GF-STR-${200 + idx}`,
+        name: sp.name,
+        department: deptByCategory.get(cat.trim().toLowerCase()) || 'Fresh & Daily Staples',
+        category: cat,
+        subcategory: sp.sub || 'Fresh Produce',
+        variants: [sp.unit],
+        basePrice: `QAR ${sp.price.toFixed(2)}`,
+        oldPrice: sp.oldPrice ? `QAR ${sp.oldPrice.toFixed(2)}` : '',
+        badge: sp.badge || '',
+        stock: 80,
+        available: true,
+        origin: 'Doha Local & Organic Farms, Qatar',
+        nutritionNote: 'Chilled 4°C • Certified Halal',
+        imageUrl: sp.img,
+        description: `Fresh ${sp.name} (${sp.unit}) available on ${branding.storeName}.`,
+      };
+    });
 
     return [...normalizedMerchant, ...storefrontExtras];
-  }, [products, branding.storeName, isCustomStore]);
+  }, [products, deptByCategory, branding.storeName, isCustomStore]);
 
   const linkedSpreadsheetId = useMemo(
     () => extractSpreadsheetIdFromUrl(sheetUrlInput),
@@ -149,9 +180,28 @@ export function GoogleSheetsBackendManager({
     showToast('Disconnected Google Sheets account');
   };
 
-  // Create a brand-new 4-tab Google Sheet in the user's Google account and link it to the store
+  // Create a brand-new 6-tab Google Sheet in the merchant's Google account and turn on auto-sync
   const handleCreateStoreGoogleSheet = async () => {
-    const token = accessToken || (await getGoogleSheetsAccessToken());
+    let token = accessToken || (await getGoogleSheetsAccessToken());
+    if (!token) {
+      try {
+        const res = await signInWithGoogleForSheets();
+        if (res) {
+          setGoogleUser(res.user);
+          setAccessToken(res.accessToken);
+          setNeedsAuth(false);
+          token = res.accessToken;
+        }
+      } catch (err: unknown) {
+        setNeedsAuth(true);
+        setApiError(
+          err instanceof Error
+            ? err.message
+            : 'Please sign in with Google first to create a Google Sheet in your account.',
+        );
+        return;
+      }
+    }
     if (!token) {
       setNeedsAuth(true);
       setApiError('Please sign in with Google first to create a Google Sheet in your account.');
@@ -171,8 +221,9 @@ export function GoogleSheetsBackendManager({
         },
         body: JSON.stringify({
           storeName: branding.storeName,
-          products: fullStoreProducts,
+          departments,
           categories,
+          products: fullStoreProducts,
           orders,
           branding,
         }),
@@ -183,14 +234,21 @@ export function GoogleSheetsBackendManager({
         spreadsheetUrl?: string;
         title?: string;
         tabs?: string[];
-        counts?: { products: number; categories: number; orders: number };
+        counts?: {
+          departments: number;
+          categories: number;
+          subcategories: number;
+          products: number;
+          orders: number;
+        };
         syncedAt?: string;
         error?: string;
       };
 
       if (response.status === 401) {
+        clearExpiredGoogleSheetsToken();
         setNeedsAuth(true);
-        setApiError(data.error || 'Session expired. Please sign in with Google again.');
+        setApiError(data.error || 'Google session expired. Please sign in with Google again.');
         return;
       }
 
@@ -200,15 +258,16 @@ export function GoogleSheetsBackendManager({
       }
 
       onSheetUrlChange(data.spreadsheetUrl);
-      const summary = `Created "${data.title}" (${data.counts?.products ?? fullStoreProducts.length} products, ${data.counts?.categories ?? categories.length} categories, ${data.counts?.orders ?? orders.length} orders)`;
+      const summary = `Created "${data.title}" (${data.counts?.departments ?? departments.length} depts, ${data.counts?.categories ?? categories.length} categories, ${data.counts?.subcategories ?? totalSubcategoriesCount} subcats, ${data.counts?.products ?? fullStoreProducts.length} products)`;
       saveSheetSyncConfig({
         ...sheetSyncConfig,
         sheetUrl: data.spreadsheetUrl,
+        autoSyncEnabled: true,
         lastSyncedAt: data.syncedAt || new Date().toLocaleTimeString(),
         lastSyncSummary: summary,
       });
       setApiStatusMessage(summary);
-      showToast('Created and linked new Google Sheet for your store!');
+      showToast('Created 6-tab Google Sheet & enabled Auto-Sync!');
     } catch (err: unknown) {
       setApiError(
         err instanceof Error ? err.message : 'Network error creating Google Sheet.',
@@ -218,10 +277,10 @@ export function GoogleSheetsBackendManager({
     }
   };
 
-  // Push store data to existing linked Google Sheet (requires explicit user confirmation modal)
+  // Push store data to existing linked Google Sheet (requires explicit confirmation dialog)
   const handleExecuteConfirmedPush = async () => {
     setConfirmPushOpen(false);
-    const token = accessToken || (await getGoogleSheetsAccessToken());
+    let token = accessToken || (await getGoogleSheetsAccessToken());
     if (!token) {
       setNeedsAuth(true);
       setApiError('Please sign in with Google first to update your linked Google Sheet.');
@@ -246,8 +305,9 @@ export function GoogleSheetsBackendManager({
         },
         body: JSON.stringify({
           spreadsheetId: linkedSpreadsheetId,
-          products: fullStoreProducts,
+          departments,
           categories,
+          products: fullStoreProducts,
           orders,
           branding,
         }),
@@ -257,13 +317,20 @@ export function GoogleSheetsBackendManager({
         ok?: boolean;
         spreadsheetId?: string;
         syncedAt?: string;
-        counts?: { products: number; categories: number; orders: number };
+        counts?: {
+          departments: number;
+          categories: number;
+          subcategories: number;
+          products: number;
+          orders: number;
+        };
         error?: string;
       };
 
       if (response.status === 401) {
+        clearExpiredGoogleSheetsToken();
         setNeedsAuth(true);
-        setApiError(data.error || 'Session expired. Please sign in with Google again.');
+        setApiError(data.error || 'Google session expired. Please sign in with Google again.');
         return;
       }
 
@@ -272,7 +339,7 @@ export function GoogleSheetsBackendManager({
         return;
       }
 
-      const summary = `Pushed ${data.counts?.products ?? fullStoreProducts.length} products, ${data.counts?.categories ?? categories.length} categories & ${data.counts?.orders ?? orders.length} orders to Google Sheet`;
+      const summary = `Pushed ${data.counts?.departments ?? departments.length} depts, ${data.counts?.categories ?? categories.length} categories, ${data.counts?.subcategories ?? totalSubcategoriesCount} subcategories, ${data.counts?.products ?? fullStoreProducts.length} products & ${data.counts?.orders ?? orders.length} orders to Google Sheet`;
       saveSheetSyncConfig({
         ...sheetSyncConfig,
         sheetUrl: sheetUrlInput.trim(),
@@ -280,7 +347,7 @@ export function GoogleSheetsBackendManager({
         lastSyncSummary: summary,
       });
       setApiStatusMessage(summary);
-      showToast('Updated linked Google Sheet with latest store data!');
+      showToast('Updated linked Google Sheet with full store backend data!');
     } catch (err: unknown) {
       setApiError(
         err instanceof Error ? err.message : 'Network error updating Google Sheet.',
@@ -290,10 +357,14 @@ export function GoogleSheetsBackendManager({
     }
   };
 
-  // Pull products from linked Google Sheet via Google Sheets API v4 (or fallback to public CSV sync)
+  // Pull full catalog & hierarchy from linked Google Sheet via Google Sheets API v4 (or fallback to public CSV sync)
   const handlePullFromGoogleSheetApi = async () => {
     const token = accessToken || (await getGoogleSheetsAccessToken());
-    if (!token || !linkedSpreadsheetId || linkedSpreadsheetId.includes('1GrocerFlowCatalogAutoSyncDemoSheet2026')) {
+    if (
+      !token ||
+      !linkedSpreadsheetId ||
+      linkedSpreadsheetId.includes('1GrocerFlowCatalogAutoSyncDemoSheet2026')
+    ) {
       await onTriggerCsvSync();
       return;
     }
@@ -311,35 +382,40 @@ export function GoogleSheetsBackendManager({
         },
         body: JSON.stringify({
           spreadsheetId: linkedSpreadsheetId,
+          currencyCode: branding.currencyCode || 'QAR',
         }),
       });
 
       const data = (await response.json()) as {
         spreadsheetTitle?: string;
         activeTab?: string;
-        products?: Array<{
-          sku: string;
-          name: string;
-          category: string;
-          subcategory?: string;
-          variants: string[];
-          basePrice: string;
-          stock: number;
-          imageUrl?: string;
-          description: string;
-        }>;
+        products?: SheetProductInput[];
+        departments?: SheetDepartmentInput[];
+        categories?: SheetCategoryInput[];
+        subcategories?: SheetSubcategoryRow[];
         syncedAt?: string;
         error?: string;
       };
 
+      if (response.status === 401) {
+        clearExpiredGoogleSheetsToken();
+        setNeedsAuth(true);
+        setApiError('Google session expired. Click "Sign in with Google" to reconnect.');
+        return;
+      }
+
       if (!response.ok || data.error || !data.products) {
-        // Fallback to CSV sync if sheet is public link
         await onTriggerCsvSync();
         return;
       }
 
-      const { added, updated } = upsertProductsFromSheet(data.products);
-      const summary = `Pulled ${data.products.length} rows from "${data.spreadsheetTitle}" (${data.activeTab}): ${added} added, ${updated} updated`;
+      const { added, updated, categoriesSynced, departmentsSynced } = upsertCatalogFromSheet({
+        departments: data.departments,
+        categories: data.categories,
+        subcategories: data.subcategories,
+        products: data.products,
+      });
+      const summary = `Synced "${data.spreadsheetTitle}": ${data.products.length} products (${added} added, ${updated} updated), ${categoriesSynced} categories, ${departmentsSynced} depts`;
       saveSheetSyncConfig({
         ...sheetSyncConfig,
         sheetUrl: sheetUrlInput.trim(),
@@ -355,114 +431,25 @@ export function GoogleSheetsBackendManager({
     }
   };
 
-  // Build CSV string for whichever preview tab is active so merchants can copy/download any of the 4 backend tabs
+  // Build CSV string for whichever preview tab is active using the shared 6-tab workbook helpers
   const activeTabCsvText = useMemo(() => {
-    const escapeCsv = (val: string) => {
-      if (val.includes(',') || val.includes('"') || val.includes('\n')) {
-        return `"${val.replace(/"/g, '""')}"`;
-      }
-      return val;
-    };
-
     if (activePreviewTab === 'Products_Catalog') {
-      const header = [
-        'sku',
-        'name',
-        'category',
-        'subcategory',
-        'variants',
-        'basePrice',
-        'oldPrice',
-        'badge',
-        'stock',
-        'available',
-        'origin',
-        'nutritionNote',
-        'imageUrl',
-        'description',
-      ];
-      const rows = fullStoreProducts.map((p) =>
-        [
-          p.sku,
-          p.name,
-          p.category,
-          p.subcategory || '',
-          p.variants.join(' | '),
-          p.basePrice,
-          p.oldPrice || '',
-          p.badge || '',
-          String(p.stock),
-          p.available ? 'TRUE' : 'FALSE',
-          p.origin || '',
-          p.nutritionNote || '',
-          p.imageUrl || '',
-          p.description || '',
-        ]
-          .map(escapeCsv)
-          .join(','),
-      );
-      return [header.join(','), ...rows].join('\n');
+      return rowsToCsvText(buildProductsSheetRows(fullStoreProducts, categories));
     }
-
+    if (activePreviewTab === 'Departments_List') {
+      return rowsToCsvText(buildDepartmentsSheetRows(departments, categories));
+    }
     if (activePreviewTab === 'Categories_Hierarchy') {
-      const header = ['id', 'name', 'department', 'subcategories', 'active', 'imageUrl'];
-      const rows = categories.map((c) =>
-        [
-          c.id,
-          c.name,
-          c.department,
-          c.subcategories.join(' | '),
-          c.active ? 'TRUE' : 'FALSE',
-          c.imageUrl || '',
-        ]
-          .map(escapeCsv)
-          .join(','),
-      );
-      return [header.join(','), ...rows].join('\n');
+      return rowsToCsvText(buildCategoriesSheetRows(categories));
     }
-
+    if (activePreviewTab === 'Subcategories_List') {
+      return rowsToCsvText(buildSubcategoriesSheetRows(categories, fullStoreProducts));
+    }
     if (activePreviewTab === 'Orders_Ledger') {
-      const header = [
-        'orderNo',
-        'customer',
-        'phone',
-        'status',
-        'total',
-        'address',
-        'itemsCount',
-        'channel',
-        'deliveryFee',
-        'timestamp',
-      ];
-      const rows = orders.map((o) =>
-        [
-          o.orderNo,
-          o.customer,
-          o.phone,
-          o.status,
-          o.total,
-          o.address,
-          String(o.itemsCount),
-          o.channel,
-          o.deliveryFee,
-          o.timestamp,
-        ]
-          .map(escapeCsv)
-          .join(','),
-      );
-      return [header.join(','), ...rows].join('\n');
+      return rowsToCsvText(buildOrdersSheetRows(orders));
     }
-
-    const header = ['settingKey', 'settingValue'];
-    const rows = [
-      ['storeName', branding.storeName],
-      ['customDomain', branding.customDomain],
-      ['whatsappNumber', branding.whatsappNumber],
-      ['freeDeliveryThreshold', branding.freeDeliveryThreshold],
-      ['orderTemplate', branding.orderTemplate.replace(/\n/g, ' \\n ')],
-    ].map((r) => r.map(escapeCsv).join(','));
-    return [header.join(','), ...rows].join('\n');
-  }, [activePreviewTab, fullStoreProducts, categories, orders, branding]);
+    return rowsToCsvText(buildStoreSettingsSheetRows(branding));
+  }, [activePreviewTab, fullStoreProducts, departments, categories, orders, branding]);
 
   const handleDownloadActiveTabCsv = () => {
     const blob = new Blob([activeTabCsvText], { type: 'text/csv;charset=utf-8;' });
@@ -477,8 +464,85 @@ export function GoogleSheetsBackendManager({
     showToast(`Downloaded ${activePreviewTab}.csv`);
   };
 
+  const handleDownloadAllCsvTabs = () => {
+    const tabs: Array<{ name: string; rows: string[][] }> = [
+      {
+        name: 'products_catalog',
+        rows: buildProductsSheetRows(fullStoreProducts, categories),
+      },
+      {
+        name: 'departments_list',
+        rows: buildDepartmentsSheetRows(departments, categories),
+      },
+      {
+        name: 'categories_hierarchy',
+        rows: buildCategoriesSheetRows(categories),
+      },
+      {
+        name: 'subcategories_list',
+        rows: buildSubcategoriesSheetRows(categories, fullStoreProducts),
+      },
+    ];
+    tabs.forEach((tab, idx) => {
+      window.setTimeout(() => {
+        const blob = new Blob([rowsToCsvText(tab.rows)], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `grocerflow-${tab.name}.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        URL.revokeObjectURL(url);
+      }, idx * 200);
+    });
+    showToast('Downloading all 4 catalog CSV files (Products, Departments, Categories, Subcategories)');
+  };
+
+  const handleDownloadSixTabWorkbook = () => {
+    const workbookXml = buildSpreadsheetMlWorkbook([
+      {
+        name: 'Products_Catalog',
+        rows: buildProductsSheetRows(fullStoreProducts, categories),
+      },
+      {
+        name: 'Departments_List',
+        rows: buildDepartmentsSheetRows(departments, categories),
+      },
+      {
+        name: 'Categories_Hierarchy',
+        rows: buildCategoriesSheetRows(categories),
+      },
+      {
+        name: 'Subcategories_List',
+        rows: buildSubcategoriesSheetRows(categories, fullStoreProducts),
+      },
+      {
+        name: 'Orders_Ledger',
+        rows: buildOrdersSheetRows(orders),
+      },
+      {
+        name: 'Store_Settings',
+        rows: buildStoreSettingsSheetRows(branding),
+      },
+    ]);
+    const blob = new Blob([workbookXml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${branding.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'grocerflow'}-6tab-backend.xls`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded 6-tab Google Sheets / Excel workbook (.xls)');
+  };
+
   return (
-    <div className="bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md">
+    <div
+      id="google-sheets-backend-section"
+      className="bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md"
+    >
       {/* Header Row: Title + Google Workspace Connection Status */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-md border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60 pb-gutter-md">
         <div className="flex items-start gap-gutter-sm">
@@ -491,14 +555,14 @@ export function GoogleSheetsBackendManager({
           <div className="flex flex-col gap-1">
             <div className="flex items-center gap-gutter-sm flex-wrap">
               <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                Full Backend Google Sheet Generator &amp; Two-Way Store Sync
+                Google Sheets Backend &amp; Auto-Sync
               </h3>
-              <span className="font-mono text-mono-sm px-gutter-sm py-0.5 rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container">
-                4 Tabs: Products_Catalog · Categories_Hierarchy · Orders_Ledger · Store_Settings
+              <span className="font-mono text-mono-sm px-gutter-sm py-0.5 rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container tabular-nums">
+                {departments.length} Departments · {categories.length} Categories · {totalSubcategoriesCount} Subcategories · {fullStoreProducts.length} Products
               </span>
             </div>
             <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Create a complete 4-tab Google Sheet for <strong>{branding.storeName}</strong> directly in your Google account, or paste any existing Google Sheet link below to link and sync products, categories, stock, prices, and orders.
+              Connect a 6-tab Google Sheet as your live backend for <strong>{branding.storeName}</strong> — includes price, old price, stock, pic links, departments, categories, subcategories, orders, and 60s auto-sync.
             </p>
           </div>
         </div>
@@ -510,7 +574,7 @@ export function GoogleSheetsBackendManager({
               type="button"
               onClick={() => void handleGoogleLogin()}
               disabled={isSigningIn}
-              className="inline-flex items-center gap-2.5 px-4 py-2 rounded-md bg-white text-[#1f1f1f] border border-[#747775] hover:bg-neutral-50 font-label text-label-lg shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+              className="gsi-material-button inline-flex items-center gap-2.5 px-4 py-2 rounded-md bg-white text-[#1f1f1f] border border-[#747775] hover:bg-neutral-50 font-label text-label-lg shadow-xs transition-colors cursor-pointer disabled:opacity-60"
             >
               <svg
                 version="1.1"
@@ -575,12 +639,11 @@ export function GoogleSheetsBackendManager({
           <div className="flex flex-col">
             <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
               {isCreatingSheet
-                ? 'Creating Store Google Sheet...'
+                ? 'Creating 6-Tab Google Sheet...'
                 : '1. Create Google Sheet for Store'}
             </span>
             <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Auto-creates a 4-tab Google Sheet with {fullStoreProducts.length} products,{' '}
-              {categories.length} categories &amp; {orders.length} orders and links it below.
+              Auto-creates a 6-tab Google Sheet with {departments.length} departments, {categories.length} categories, {totalSubcategoriesCount} subcategories &amp; {fullStoreProducts.length} products and turns on Auto-Sync.
             </span>
           </div>
         </button>
@@ -604,7 +667,7 @@ export function GoogleSheetsBackendManager({
                 : '2. Push Store Catalog to Linked Sheet'}
             </span>
             <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Exports your current products, {categories.length} categories, orders &amp; branding to the linked Google Sheet.
+              Updates all {fullStoreProducts.length} products (price, old price, stock, pic links), {departments.length} depts, {categories.length} categories &amp; {totalSubcategoriesCount} subcats in your Google Sheet.
             </span>
           </div>
         </button>
@@ -628,7 +691,7 @@ export function GoogleSheetsBackendManager({
                 : '3. Pull / Sync Changes from Sheet'}
             </span>
             <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Reads updated prices, stock counts, new SKUs &amp; image links from your Google Sheet into the store.
+              Reads updated prices, old prices, stock, pic links, departments, categories &amp; subcategories from Google Sheets into your live store.
             </span>
           </div>
         </button>
@@ -727,26 +790,42 @@ export function GoogleSheetsBackendManager({
         </div>
       )}
 
-      {(apiStatusMessage || sheetSyncConfig.lastSyncedAt) && (
-        <div className="flex flex-wrap items-center justify-between gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">
-          <span>
-            {apiStatusMessage
-              ? apiStatusMessage
-              : `Last Synced: ${sheetSyncConfig.lastSyncedAt} · ${sheetSyncConfig.lastSyncSummary}`}
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-gutter-sm text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">
+        <span>
+          {apiStatusMessage
+            ? apiStatusMessage
+            : sheetSyncConfig.lastSyncedAt
+              ? `Last Synced: ${sheetSyncConfig.lastSyncedAt} · ${sheetSyncConfig.lastSyncSummary}`
+              : 'Ready: Sign in with Google to auto-create your 6-tab sheet, or download/copy any tab CSV below.'}
+        </span>
+        <div className="flex flex-wrap items-center gap-gutter-sm">
+          <button
+            type="button"
+            onClick={handleDownloadSixTabWorkbook}
+            className="font-label text-label-md text-light-primary dark:text-dark-primary underline cursor-pointer"
+          >
+            Download 6-Tab Workbook (.xls)
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadAllCsvTabs}
+            className="font-label text-label-md text-light-primary dark:text-dark-primary underline cursor-pointer"
+          >
+            Download All Catalog CSVs
+          </button>
           <button
             type="button"
             onClick={() => setShowSchemaPreview((prev) => !prev)}
             className="font-label text-label-md text-light-primary dark:text-dark-primary underline cursor-pointer"
           >
             {showSchemaPreview
-              ? 'Hide 4-Tab Backend Sheet Data'
-              : 'Show 4-Tab Backend Sheet Data'}
+              ? 'Hide 6-Tab Backend Sheet Data'
+              : 'Show 6-Tab Backend Sheet Data'}
           </button>
         </div>
-      )}
+      </div>
 
-      {/* Interactive 4-Tab Full Backend Google Sheet Preview & CSV Export */}
+      {/* Interactive 6-Tab Full Backend Google Sheet Preview & CSV Export */}
       {showSchemaPreview && (
         <div className="rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-md flex flex-col gap-gutter-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
@@ -755,19 +834,27 @@ export function GoogleSheetsBackendManager({
                 [
                   {
                     id: 'Products_Catalog',
-                    label: `Tab 1: Products_Catalog (${fullStoreProducts.length})`,
+                    label: `1. Products_Catalog (${fullStoreProducts.length})`,
+                  },
+                  {
+                    id: 'Departments_List',
+                    label: `2. Departments_List (${departments.length})`,
                   },
                   {
                     id: 'Categories_Hierarchy',
-                    label: `Tab 2: Categories_Hierarchy (${categories.length})`,
+                    label: `3. Categories_Hierarchy (${categories.length})`,
+                  },
+                  {
+                    id: 'Subcategories_List',
+                    label: `4. Subcategories_List (${totalSubcategoriesCount})`,
                   },
                   {
                     id: 'Orders_Ledger',
-                    label: `Tab 3: Orders_Ledger (${orders.length})`,
+                    label: `5. Orders_Ledger (${orders.length})`,
                   },
                   {
                     id: 'Store_Settings',
-                    label: 'Tab 4: Store_Settings (5)',
+                    label: '6. Store_Settings (9)',
                   },
                 ] as const
               ).map((tab) => (
@@ -846,17 +933,19 @@ export function GoogleSheetsBackendManager({
                   Update Linked Google Sheet?
                 </h4>
                 <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
-                  This will overwrite and update the contents of your linked Google Sheet (
+                  This will replace the 6 backend tabs in your linked Google Sheet (
                   <code className="font-mono text-mono-sm">{linkedSpreadsheetId}</code>) with:
                 </p>
               </div>
             </div>
 
             <ul className="p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/50 font-mono text-mono-sm space-y-1 text-light-on-surface dark:text-dark-on-surface">
-              <li>• Products_Catalog: {fullStoreProducts.length} product rows</li>
-              <li>• Categories_Hierarchy: {categories.length} category rows</li>
+              <li>• Products_Catalog: {fullStoreProducts.length} products (price, oldPrice, stock, pic links)</li>
+              <li>• Departments_List: {departments.length} departments</li>
+              <li>• Categories_Hierarchy: {categories.length} categories</li>
+              <li>• Subcategories_List: {totalSubcategoriesCount} subcategories</li>
               <li>• Orders_Ledger: {orders.length} order rows</li>
-              <li>• Store_Settings: 5 store configuration rows</li>
+              <li>• Store_Settings: 9 store configuration rows</li>
             </ul>
 
             <div className="flex items-center justify-end gap-gutter-sm pt-gutter-xs">

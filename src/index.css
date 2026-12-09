@@ -228,60 +228,10 @@
   animation: pwaLightSweep 2.4s ease-in-out infinite;
 }
 
-@keyframes gfStoryMoveLeft {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(-520px, 0, 0);
-  }
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes gfCardMoveRtl {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(-360px, 0, 0);
-  }
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes gfCardMoveLtr {
-  0% {
-    transform: translate3d(-360px, 0, 0);
-  }
-  50% {
-    transform: translate3d(0, 0, 0);
-  }
-  100% {
-    transform: translate3d(-360px, 0, 0);
-  }
-}
-
-.gf-story-move-left {
-  will-change: transform;
-  animation: gfStoryMoveLeft 32s ease-in-out infinite;
-}
-
-.gf-card-move-rtl {
-  will-change: transform;
-  animation: gfCardMoveRtl 24s ease-in-out infinite;
-}
-
-.gf-card-move-ltr {
-  will-change: transform;
-  animation: gfCardMoveLtr 24s ease-in-out infinite;
-}
-
-.gf-scroll-strip:hover > *,
-.gf-scroll-strip:active > * {
-  animation-play-state: paused;
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 @media (prefers-reduced-motion: reduce) {

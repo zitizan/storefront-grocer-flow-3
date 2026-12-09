@@ -7,6 +7,11 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import {
+  clearExpiredGoogleSheetsToken,
+  extractSpreadsheetIdFromUrl,
+  getGoogleSheetsAccessToken,
+} from '../services/googleSheetsWorkspace';
+import {
   BANNER_DAIRY_URL,
   BANNER_PRODUCE_URL,
   HERO_IMAGE_URL,
@@ -23,7 +28,12 @@ import {
   INITIAL_TENANTS,
   INITIAL_USERS,
 } from '../data/initialData';
-import { getCategoryProducts, STORE_CATEGORIES, STORE_DEPARTMENTS } from '../data/storefrontData';
+import {
+  getCategoryProducts,
+  POPULAR_STOREFRONT_PRODUCTS,
+  STORE_CATEGORIES,
+  STORE_DEPARTMENTS,
+} from '../data/storefrontData';
 import type {
   AppRoute,
   CatalogCategory,
@@ -39,6 +49,7 @@ import type {
   ShippingMethod,
   SlideBanner,
   StoreBranding,
+  StoreCustomer,
   SubscriptionPlan,
   SystemSettingsState,
   Tenant,
@@ -48,8 +59,11 @@ import {
   createCatalogCategory,
   deleteCatalogCategoryWithProducts,
   ensureCategoryAndSubcategoryHierarchy,
+  mergeCloudCatalogWithLocalEdits,
+  mergeSyncedCatalogProducts,
   removeSubcategoryFromCategory,
   renameSubcategoryInCategory,
+  type SyncedProductEntry,
   updateProductPricingAndAvailability,
   validateAndUpdateCatalogCategory,
 } from '../utils/catalogCrud';
@@ -62,14 +76,34 @@ import {
 } from '../utils/backgroundSync';
 import { deriveFreshStoreBootConfig } from '../utils/freshStoreConfig';
 import {
+  findPlatformUserByIdentifier,
+  formatLoginPhone,
+  normalizeLoginEmail,
+  normalizeLoginPhone,
+} from '../utils/authCredentials';
+import {
+  mergeOrdersLists,
+  mergeStoreCustomersLists,
+  normalizePhoneKey,
+} from '../utils/storeSync';
+import type {
+  SheetCategoryInput,
+  SheetDepartmentInput,
+  SheetProductInput,
+  SheetSubcategoryRow,
+} from '../utils/sheetWorkbook';
+import { generateOrderNumber } from '../utils/whatsappOrder';
+import {
   cleanupStoreByKeywordInFirestore,
   deleteBannerFromFirestore,
   deleteCategoryFromFirestore,
+  canCurrentUserWriteStoreInFirestore,
   deleteDepartmentFromFirestore,
   deleteProductFromFirestore,
   deleteShippingMethodFromFirestore,
   deleteTenantFromFirestore,
   fetchAllTenantsForAdminFromFirestore,
+  isCurrentUserAdminInFirestore,
   isFirebaseVerifiedSession,
   pullPublicStorefrontFromFirestore,
   pullStoreOrdersFromFirestore,
@@ -166,6 +200,32 @@ const INITIAL_FULL_CATALOG_PRODUCTS: Product[] = (() => {
     });
   });
 
+  // Ensure every Popular Storefront item is also editable inside CategoryManager & Product Catalog
+  POPULAR_STOREFRONT_PRODUCTS.forEach((popItem) => {
+    const key = popItem.name.toLowerCase();
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    const normalizedCat = popItem.category || 'Fruits & Vegetables';
+    const matchedCat = STORE_CATEGORIES.find((c) => c.name === normalizedCat);
+    catalogList.push({
+      id: `prd-seed-${popItem.id}`,
+      name: popItem.name,
+      sku: `GF-POP-${popItem.id.replace(/[^0-9]/g, '').padStart(3, '0')}`,
+      category: normalizedCat,
+      subcategory: matchedCat?.subcategories[0] || popItem.sub || 'General',
+      variants: [popItem.unit],
+      basePrice: `QAR ${popItem.price.toFixed(2)}`,
+      oldPrice: popItem.oldPrice ? `QAR ${popItem.oldPrice.toFixed(2)}` : undefined,
+      badge: popItem.badge || undefined,
+      stock: 42,
+      available: true,
+      description: `Fresh ${popItem.name} (${popItem.unit}) available for 30-min Doha delivery.`,
+      origin: 'Doha Local & Imported Selection',
+      nutritionNote: 'Quality Checked • Fast 30-Min Delivery',
+      imageUrl: popItem.img,
+    });
+  });
+
   return catalogList;
 })();
 
@@ -212,10 +272,17 @@ interface AppStateContextValue {
   signInWithGoogle: (targetRoute?: AppRoute) => Promise<{ ok: boolean; error?: string }>;
   syncWorkspaceToCloudNow: () => Promise<void>;
   loginWithCredentials: (
-    email: string,
+    identifier: string,
     password: string,
     targetRoute?: AppRoute,
+    method?: 'email' | 'mobile',
   ) => { ok: boolean; error?: string; user?: PlatformUser };
+  loginWithMultiMethod: (input: {
+    method: 'email' | 'mobile';
+    identifier: string;
+    password: string;
+    targetRoute?: AppRoute;
+  }) => Promise<{ ok: boolean; error?: string; user?: PlatformUser }>;
   completeInvitedUserPassword: (
     email: string,
     inviteToken: string,
@@ -286,6 +353,12 @@ interface AppStateContextValue {
   ) => void;
   deleteProduct: (id: string) => void;
   upsertProductsFromSheet: (incoming: Omit<Product, 'id'>[]) => { added: number; updated: number };
+  upsertCatalogFromSheet: (payload: {
+    departments?: SheetDepartmentInput[];
+    categories?: SheetCategoryInput[];
+    subcategories?: SheetSubcategoryRow[];
+    products?: SheetProductInput[];
+  }) => { added: number; updated: number; categoriesSynced: number; departmentsSynced: number };
   sheetSyncConfig: GoogleSheetSyncConfig;
   saveSheetSyncConfig: (config: GoogleSheetSyncConfig) => void;
   banners: SlideBanner[];
@@ -323,6 +396,19 @@ interface AppStateContextValue {
   updateOrderStatus: (orderId: string, status: OrderStatus) => void;
   createStoreOrder: (order: Omit<Order, 'id'>) => Order;
 
+  // Storefront Customers (auto-synced from storefront signup & orders)
+  storeCustomers: StoreCustomer[];
+  registerOrSyncStoreCustomer: (input: {
+    name: string;
+    phone?: string;
+    email?: string;
+    authProvider?: 'mobile' | 'email' | 'google';
+  }) => { ok: boolean; error?: string; customer?: StoreCustomer };
+  toggleStoreCustomerStatus: (customerId: string) => void;
+  deleteStoreCustomer: (customerId: string) => void;
+  storeOrdersByKey: Record<string, Order[]>;
+  syncStoreOrdersAndProfilesNow: () => Promise<void>;
+
   // Super Admin
   tenants: Tenant[];
   addTenant: (tenant: Omit<Tenant, 'id'>) => void;
@@ -337,6 +423,10 @@ interface AppStateContextValue {
     user: Omit<PlatformUser, 'id' | 'lastActive' | 'status' | 'inviteToken'>,
   ) => { ok: boolean; error?: string; user?: PlatformUser };
   setUserPassword: (userId: string, newPassword: string) => { ok: boolean; error?: string };
+  updateUserCredentials: (
+    userId: string,
+    updates: { password?: string; phone?: string },
+  ) => { ok: boolean; error?: string };
   deleteUser: (userId: string) => { ok: boolean; error?: string };
   toggleUserStatus: (id: string) => void;
   systemSettings: SystemSettingsState;
@@ -346,6 +436,34 @@ interface AppStateContextValue {
 const DEMO_STORE_KEY = 'dailyessentials';
 const STORE_WORKSPACES_STORAGE_KEY = 'gf_tenant_workspaces_v1';
 const ACTIVE_STORE_STORAGE_KEY = 'gf_active_store_key_v1';
+const STORE_CUSTOMERS_STORAGE_KEY = 'gf_store_customers_v1';
+const CUSTOMER_ACCOUNTS_STORAGE_KEY = 'gf_customer_accounts_v1';
+
+const DUMMY_ORDER_IDS = new Set([
+  'ord-7824',
+  'ord-7823',
+  'ord-7821',
+  'ord-7819',
+  'ord-7815',
+]);
+const DUMMY_TENANT_IDS = new Set(['ten-2', 'ten-3', 'ten-4', 'ten-5']);
+const DUMMY_USER_IDS = new Set(['usr-3', 'usr-4', 'usr-5']);
+
+function normalizeCustomerPhoneKey(rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.startsWith('974') && digits.length > 8) {
+    return digits.slice(3);
+  }
+  return digits;
+}
+
+function formatCustomerPhoneDisplay(rawPhone: string): string {
+  const key = normalizeCustomerPhoneKey(rawPhone);
+  if (key.length === 8) {
+    return `+974 ${key.slice(0, 4)} ${key.slice(4, 8)}`;
+  }
+  return rawPhone.trim();
+}
 
 interface StoreWorkspaceSnapshot {
   isCustomStore: boolean;
@@ -543,6 +661,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             'gf_users_v1',
             'gf_settings_v1',
             'gf_auth_user_v1',
+            STORE_CUSTOMERS_STORAGE_KEY,
+            CUSTOMER_ACCOUNTS_STORAGE_KEY,
+            'gf_customer_session_v2',
+            'gf_customer_name_v2',
+            'gf_customer_phone_v2',
+            'gf_customer_addresses_v1',
+            'gf_customer_selected_address_v1',
           ].forEach((k) => localStorage.removeItem(k));
           localStorage.setItem(markerKey, FRESH_BOOT_CONFIG.storeSlugKey);
         }
@@ -615,6 +740,83 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
         localStorage.setItem(restoreMarker, 'done');
       }
+
+      // One-time cleanup of legacy dummy orders, dummy tenants, dummy users, and dummy storefront customer
+      const dummyCleanupMarker = 'gf_clean_dummy_records_v1';
+      if (!localStorage.getItem(dummyCleanupMarker)) {
+        const storedOrders = loadStored<Order[] | null>('gf_orders_v1', null);
+        if (Array.isArray(storedOrders)) {
+          const realOrders = storedOrders.filter((o) => !DUMMY_ORDER_IDS.has(o.id));
+          localStorage.setItem('gf_orders_v1', JSON.stringify(realOrders));
+        }
+
+        const storedWorkspaces = loadStored<Record<string, StoreWorkspaceSnapshot> | null>(
+          STORE_WORKSPACES_STORAGE_KEY,
+          null,
+        );
+        if (storedWorkspaces && typeof storedWorkspaces === 'object') {
+          let wsChanged = false;
+          Object.keys(storedWorkspaces).forEach((k) => {
+            const ws = storedWorkspaces[k];
+            if (ws && Array.isArray(ws.orders)) {
+              const filteredWsOrders = ws.orders.filter((o) => !DUMMY_ORDER_IDS.has(o.id));
+              if (filteredWsOrders.length !== ws.orders.length) {
+                ws.orders = filteredWsOrders;
+                wsChanged = true;
+              }
+            }
+          });
+          if (wsChanged) {
+            localStorage.setItem(STORE_WORKSPACES_STORAGE_KEY, JSON.stringify(storedWorkspaces));
+          }
+        }
+
+        const storedTenants = loadStored<Tenant[] | null>('gf_tenants_v1', null);
+        if (Array.isArray(storedTenants)) {
+          const cleanedTenants = storedTenants
+            .filter((t) => !DUMMY_TENANT_IDS.has(t.id))
+            .map((t) =>
+              t.id === 'ten-1' && (t.ordersLabel === '342 / 4,180' || t.ordersLabel === '0 / 0')
+                ? { ...t, ordersLabel: '0 orders' }
+                : t,
+            );
+          localStorage.setItem('gf_tenants_v1', JSON.stringify(cleanedTenants));
+        }
+
+        const storedUsers = loadStored<PlatformUser[] | null>('gf_users_v1', null);
+        if (Array.isArray(storedUsers)) {
+          const cleanedUsers = storedUsers.filter((u) => !DUMMY_USER_IDS.has(u.id));
+          localStorage.setItem('gf_users_v1', JSON.stringify(cleanedUsers));
+        }
+
+        const storedAccounts = loadStored<Record<string, { name: string; pin: string }> | null>(
+          CUSTOMER_ACCOUNTS_STORAGE_KEY,
+          null,
+        );
+        if (storedAccounts && typeof storedAccounts === 'object') {
+          let accChanged = false;
+          Object.keys(storedAccounts).forEach((digits) => {
+            if (
+              digits === '55441122' ||
+              /karim rashid/i.test(storedAccounts[digits]?.name || '')
+            ) {
+              delete storedAccounts[digits];
+              accChanged = true;
+            }
+          });
+          if (accChanged) {
+            localStorage.setItem(CUSTOMER_ACCOUNTS_STORAGE_KEY, JSON.stringify(storedAccounts));
+          }
+        }
+
+        if (/karim rashid/i.test(localStorage.getItem('gf_customer_name_v2') || '')) {
+          localStorage.removeItem('gf_customer_session_v2');
+          localStorage.removeItem('gf_customer_name_v2');
+          localStorage.removeItem('gf_customer_phone_v2');
+        }
+
+        localStorage.setItem(dummyCleanupMarker, 'done');
+      }
     } catch {
       // ignore storage failure
     }
@@ -681,13 +883,33 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_CATALOG_CATEGORIES;
   });
   const [products, setProducts] = useState<Product[]>(() => {
+    const isCustom = loadStored<boolean>('gf_is_custom_store_v1', FRESH_BOOT_CONFIG.enabled);
     const storedV2 = loadStored<Product[] | null>('gf_products_v2', null);
     if (storedV2 !== null) {
-      return storedV2.map((p) => ({
+      const normalized = storedV2.map((p) => ({
         ...p,
         available: p.available !== undefined ? p.available : p.stock > 0,
         imageUrl: p.imageUrl || defaultImageForCategory(p.category),
       }));
+      if (!isCustom && !FRESH_BOOT_CONFIG.enabled) {
+        try {
+          if (!localStorage.getItem('gf_pop_backfill_v1')) {
+            const existingNames = new Set(normalized.map((p) => p.name.trim().toLowerCase()));
+            const missingPopular = INITIAL_FULL_CATALOG_PRODUCTS.filter(
+              (seed) =>
+                seed.id.startsWith('prd-seed-pop_') &&
+                !existingNames.has(seed.name.trim().toLowerCase()),
+            );
+            localStorage.setItem('gf_pop_backfill_v1', '1');
+            if (missingPopular.length > 0) {
+              return [...missingPopular, ...normalized];
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return normalized;
     }
     const legacyV1 = loadStored<Product[] | null>('gf_products_v1', null);
     if (legacyV1 && legacyV1.length > 3) {
@@ -742,6 +964,80 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     if (stored !== null) return stored;
     return FRESH_BOOT_CONFIG.enabled ? [] : INITIAL_ORDERS;
   });
+  const [storeCustomers, setStoreCustomers] = useState<StoreCustomer[]>(() => {
+    const stored = loadStored<StoreCustomer[] | null>(STORE_CUSTOMERS_STORAGE_KEY, null);
+    const list = Array.isArray(stored) ? [...stored] : [];
+    const byPhone = new Map<string, StoreCustomer>();
+    list.forEach((c) => {
+      const phoneKey = normalizeCustomerPhoneKey(c.phone);
+      if (phoneKey) {
+        byPhone.set(phoneKey, c);
+      }
+    });
+
+    const accounts = loadStored<Record<string, { name: string; pin: string }>>(
+      CUSTOMER_ACCOUNTS_STORAGE_KEY,
+      {},
+    );
+    const initialStoreKey =
+      (typeof window !== 'undefined' ? localStorage.getItem(ACTIVE_STORE_STORAGE_KEY) : null) ||
+      (FRESH_BOOT_CONFIG.enabled ? FRESH_BOOT_CONFIG.storeSlugKey : DEMO_STORE_KEY);
+    const initialBranding = loadStored<Partial<StoreBranding>>('gf_branding_v1', {});
+    const initialStoreName =
+      initialBranding.storeName ||
+      (FRESH_BOOT_CONFIG.enabled ? FRESH_BOOT_CONFIG.storeName : INITIAL_BRANDING.storeName);
+
+    Object.entries(accounts).forEach(([digits, acct]) => {
+      const phoneKey = normalizeCustomerPhoneKey(digits);
+      if (!phoneKey || byPhone.has(phoneKey)) return;
+      const nowLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      byPhone.set(phoneKey, {
+        id: `cust-${phoneKey}`,
+        name: acct.name?.trim() || 'Storefront Customer',
+        phone: formatCustomerPhoneDisplay(phoneKey),
+        tenantStore: initialStoreName,
+        storeKey: initialStoreKey,
+        status: 'ACTIVE',
+        ordersCount: 0,
+        totalSpentNumeric: 0,
+        lastActive: nowLabel,
+        createdAt: nowLabel,
+      });
+    });
+
+    const existingOrders = loadStored<Order[] | null>('gf_orders_v1', []) || [];
+    existingOrders.forEach((ord) => {
+      const phoneKey = normalizeCustomerPhoneKey(ord.phone);
+      if (!phoneKey) return;
+      const amount = parseFloat(String(ord.total || '').replace(/[^0-9.]/g, '')) || 0;
+      const prev = byPhone.get(phoneKey);
+      if (prev) {
+        prev.ordersCount += 1;
+        prev.totalSpentNumeric += amount;
+        if (!prev.lastOrderNo) prev.lastOrderNo = ord.orderNo;
+      } else {
+        byPhone.set(phoneKey, {
+          id: `cust-${phoneKey}`,
+          name: ord.customer || 'Storefront Customer',
+          phone: formatCustomerPhoneDisplay(ord.phone),
+          tenantStore: initialStoreName,
+          storeKey: initialStoreKey,
+          status: 'ACTIVE',
+          ordersCount: 1,
+          totalSpentNumeric: amount,
+          lastOrderNo: ord.orderNo,
+          lastActive: ord.timestamp || 'Recent',
+          createdAt: ord.timestamp || 'Recent',
+        });
+      }
+    });
+
+    return Array.from(byPhone.values());
+  });
   const [tenants, setTenants] = useState<Tenant[]>(() =>
     loadStored(
       'gf_tenants_v1',
@@ -756,10 +1052,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       'gf_users_v1',
       FRESH_BOOT_CONFIG.enabled ? buildFreshBootUsers() : INITIAL_USERS,
     );
-    return stored.map((u) => ({
-      ...u,
-      password: u.password || 'grocerflow123',
-    }));
+    return stored.map((u) => {
+      const seedMatch = INITIAL_USERS.find(
+        (seed) => seed.email.toLowerCase() === u.email.toLowerCase(),
+      );
+      return {
+        ...u,
+        phone: u.phone || seedMatch?.phone,
+        password: u.password || 'grocerflow123',
+      };
+    });
   });
   const [systemSettings, setSystemSettings] = useState<SystemSettingsState>(() =>
     loadStored(
@@ -831,7 +1133,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       'meta[name="apple-mobile-web-app-title"]',
     );
     if (appTitleMeta && branding.storeName.trim()) {
-      appTitleMeta.content = branding.storeName.trim();
+      appTitleMeta.content = branding.storeName.trim().slice(0, 12);
     }
   }, [branding, isDark]);
 
@@ -861,6 +1163,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem('gf_coupons_v1', JSON.stringify(coupons));
       localStorage.setItem('gf_shipping_v1', JSON.stringify(shippingMethods));
       localStorage.setItem('gf_orders_v1', JSON.stringify(orders));
+      localStorage.setItem(STORE_CUSTOMERS_STORAGE_KEY, JSON.stringify(storeCustomers));
       localStorage.setItem('gf_tenants_v1', JSON.stringify(tenants));
       localStorage.setItem('gf_plans_v1', JSON.stringify(plans));
       localStorage.setItem('gf_users_v1', JSON.stringify(users));
@@ -906,6 +1209,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     coupons,
     shippingMethods,
     orders,
+    storeCustomers,
     tenants,
     plans,
     users,
@@ -943,7 +1247,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  const runCloudSync = useCallback((task: () => Promise<void>) => {
+  const runCloudSync = useCallback((task: () => Promise<unknown>) => {
     if (!isFirebaseVerifiedSession()) return;
     void task().catch((err) => {
       console.error('Firestore cloud sync error:', err);
@@ -978,6 +1282,65 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
+  const localCatalogTimestampsRef = useRef<Record<string, number>>(
+    loadStored<Record<string, number>>('gf_catalog_sync_ts_v1', {}),
+  );
+  const deletedProductIdsRef = useRef<Set<string>>(
+    new Set(loadStored<string[]>('gf_deleted_product_ids_v1', [])),
+  );
+
+  const persistCatalogSyncMetadata = useCallback(() => {
+    try {
+      localStorage.setItem(
+        'gf_catalog_sync_ts_v1',
+        JSON.stringify(localCatalogTimestampsRef.current),
+      );
+      localStorage.setItem(
+        'gf_deleted_product_ids_v1',
+        JSON.stringify(Array.from(deletedProductIdsRef.current)),
+      );
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
+  const pushCatalogProductsToServer = useCallback(
+    (storeKey: string, entries: SyncedProductEntry[]) => {
+      if (typeof window === 'undefined' || !navigator.onLine || entries.length === 0) return;
+      void fetch('/api/store-sync/catalog-product', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          storeKey,
+          products: entries,
+        }),
+      }).catch(() => {
+        // Keep optimistic local state when offline
+      });
+    },
+    [],
+  );
+
+  const pushCatalogProductDeleteToServer = useCallback(
+    (storeKey: string, productId: string, deletedAt: number) => {
+      if (typeof window === 'undefined' || !navigator.onLine || !productId) return;
+      void fetch('/api/store-sync/catalog-product-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          storeKey,
+          productId,
+          deletedAt,
+        }),
+      }).catch(() => {
+        // Keep optimistic local state when offline
+      });
+    },
+    [],
+  );
+
   // Real-time public storefront sync from Firestore (works across devices without sign-in)
   useEffect(() => {
     const unsub = subscribeToPublicStorefront(activeStoreKey, {
@@ -996,7 +1359,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       },
       onDepartments: (items) => setDepartments(items),
       onCategories: (items) => setCategories(items),
-      onProducts: (items) => setProducts(items),
+      onProducts: (items) =>
+        setProducts((prev) => {
+          const merged = mergeCloudCatalogWithLocalEdits(
+            prev,
+            items,
+            localCatalogTimestampsRef.current,
+            deletedProductIdsRef.current,
+            isFirebaseVerifiedSession(),
+          );
+          return hasSnapshotChanged(prev, merged) ? merged : prev;
+        }),
       onBanners: (items) => setBanners(items),
       onCoupons: (items) => setCoupons(items),
       onShippingMethods: (items) => setShippingMethods(items),
@@ -1004,18 +1377,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [activeStoreKey]);
 
+  const deletedCustomerPhonesRef = useRef<Set<string>>(new Set());
+
   // Real-time private store orders sync when authenticated & email-verified
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified) return;
+    if (!firebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified) return;
     const unsub = subscribeToStoreOrders(
       activeStoreKey,
       storeOwnerUidRef.current || firebaseUser.uid,
       (cloudOrders) => {
-        setOrders(cloudOrders);
+        setOrders((prev) => {
+          const merged = mergeOrdersLists(prev, cloudOrders);
+          return hasSnapshotChanged(prev, merged) ? merged : prev;
+        });
       },
     );
     return () => unsub();
-  }, [activeStoreKey, firebaseUser]);
+  }, [activeStoreKey, firebaseAuthReady, firebaseUser]);
 
   const toggleOnboardingStep = useCallback((id: string) => {
     setOnboardingSteps((prev) =>
@@ -1312,7 +1690,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const addProduct = useCallback(
     (product: Omit<Product, 'id'>) => {
-      const id = `prd-${Date.now()}`;
+      const nowTs = Date.now();
+      const id = `prd-${nowTs}`;
       const resolvedImage = product.imageUrl || defaultImageForCategory(product.category);
       const created: Product = {
         ...product,
@@ -1320,6 +1699,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         imageUrl: resolvedImage,
         id,
       };
+      localCatalogTimestampsRef.current[id] = nowTs;
+      deletedProductIdsRef.current.delete(id);
+      persistCatalogSyncMetadata();
+
       setCategories((prev) =>
         ensureCategoryAndSubcategoryHierarchy(prev, {
           categoryName: product.category,
@@ -1328,6 +1711,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }),
       );
       setProducts((prev) => [created, ...prev]);
+      pushCatalogProductsToServer(activeStoreKey, [{ ...created, updatedAt: nowTs }]);
       runCloudSync(() => syncProductToFirestore(activeStoreKey, created, branding, isCustomStore));
       logger.trackStateTransition('CATALOG', 'PRODUCT_ADDED', {
         productId: id,
@@ -1336,11 +1720,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         category: product.category,
       });
     },
-    [activeStoreKey, branding, isCustomStore, runCloudSync],
+    [
+      activeStoreKey,
+      branding,
+      isCustomStore,
+      persistCatalogSyncMetadata,
+      pushCatalogProductsToServer,
+      runCloudSync,
+    ],
   );
 
   const updateProduct = useCallback(
     (product: Product) => {
+      const nowTs = Date.now();
+      localCatalogTimestampsRef.current[product.id] = nowTs;
+      deletedProductIdsRef.current.delete(product.id);
+      persistCatalogSyncMetadata();
+
       setCategories((prev) =>
         ensureCategoryAndSubcategoryHierarchy(prev, {
           categoryName: product.category,
@@ -1349,6 +1745,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         }),
       );
       setProducts((prev) => prev.map((p) => (p.id === product.id ? product : p)));
+      pushCatalogProductsToServer(activeStoreKey, [{ ...product, updatedAt: nowTs }]);
       runCloudSync(() => syncProductToFirestore(activeStoreKey, product, branding, isCustomStore));
       logger.trackStateTransition('CATALOG', 'PRODUCT_UPDATED', {
         productId: product.id,
@@ -1356,7 +1753,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         name: product.name,
       });
     },
-    [activeStoreKey, branding, isCustomStore, runCloudSync],
+    [
+      activeStoreKey,
+      branding,
+      isCustomStore,
+      persistCatalogSyncMetadata,
+      pushCatalogProductsToServer,
+      runCloudSync,
+    ],
   );
 
   const updateProductPricingAvailability = useCallback(
@@ -1369,10 +1773,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         available?: boolean;
       },
     ) => {
+      const nowTs = Date.now();
+      localCatalogTimestampsRef.current[productId] = nowTs;
+      deletedProductIdsRef.current.delete(productId);
+      persistCatalogSyncMetadata();
+
       setProducts((prev) => {
         const next = updateProductPricingAndAvailability(prev, productId, updates);
         const updatedItem = next.find((p) => p.id === productId);
         if (updatedItem) {
+          pushCatalogProductsToServer(activeStoreKey, [{ ...updatedItem, updatedAt: nowTs }]);
           runCloudSync(() =>
             syncProductToFirestore(activeStoreKey, updatedItem, branding, isCustomStore),
           );
@@ -1384,59 +1794,237 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         updates,
       });
     },
-    [activeStoreKey, branding, isCustomStore, runCloudSync],
+    [
+      activeStoreKey,
+      branding,
+      isCustomStore,
+      persistCatalogSyncMetadata,
+      pushCatalogProductsToServer,
+      runCloudSync,
+    ],
   );
 
   const deleteProduct = useCallback(
     (id: string) => {
+      const nowTs = Date.now();
+      localCatalogTimestampsRef.current[id] = nowTs;
+      deletedProductIdsRef.current.add(id);
+      persistCatalogSyncMetadata();
+
       setProducts((prev) => prev.filter((p) => p.id !== id));
+      pushCatalogProductDeleteToServer(activeStoreKey, id, nowTs);
       runCloudSync(() => deleteProductFromFirestore(activeStoreKey, id));
       logger.trackStateTransition('CATALOG', 'PRODUCT_DELETED', { productId: id });
     },
-    [activeStoreKey, runCloudSync],
+    [activeStoreKey, persistCatalogSyncMetadata, pushCatalogProductDeleteToServer, runCloudSync],
   );
 
-  const upsertProductsFromSheet = useCallback((incoming: Omit<Product, 'id'>[]) => {
-    let added = 0;
-    let updated = 0;
-    setProducts((prev) => {
-      const next = [...prev];
-      incoming.forEach((item, idx) => {
-        const existingIndex = next.findIndex(
-          (p) => p.sku.toLowerCase() === item.sku.toLowerCase(),
-        );
-        const resolvedImg = item.imageUrl || defaultImageForCategory(item.category);
-        if (existingIndex >= 0) {
-          const mergedItem: Product = {
-            ...next[existingIndex],
-            ...item,
-            imageUrl: item.imageUrl || next[existingIndex].imageUrl || resolvedImg,
-          };
-          if (hasSnapshotChanged(next[existingIndex], mergedItem)) {
-            updated += 1;
-            next[existingIndex] = mergedItem;
-          }
-        } else {
-          added += 1;
-          next.push({
-            ...item,
-            imageUrl: resolvedImg,
-            id: `prd-sheet-${Date.now()}-${idx}`,
+  const upsertCatalogFromSheet = useCallback(
+    (payload: {
+      departments?: SheetDepartmentInput[];
+      categories?: SheetCategoryInput[];
+      subcategories?: SheetSubcategoryRow[];
+      products?: SheetProductInput[];
+    }) => {
+      let added = 0;
+      let updated = 0;
+      let categoriesSynced = 0;
+      let departmentsSynced = 0;
+      const nowTs = Date.now();
+      const changedEntries: SyncedProductEntry[] = [];
+      const incomingProducts = payload.products ?? [];
+      const incomingDepts = payload.departments ?? [];
+      const incomingCats = payload.categories ?? [];
+      const incomingSubs = payload.subcategories ?? [];
+
+      if (incomingDepts.length > 0) {
+        setDepartments((prev) => {
+          const next = [...prev];
+          incomingDepts.forEach((dept, idx) => {
+            const matchIdx = next.findIndex(
+              (d) =>
+                (dept.id && d.id === dept.id) ||
+                d.title.trim().toLowerCase() === dept.title.trim().toLowerCase(),
+            );
+            if (matchIdx >= 0) {
+              const mergedDept: CatalogDepartment = {
+                ...next[matchIdx],
+                title: dept.title.trim(),
+                subtitle: dept.subtitle || next[matchIdx].subtitle,
+                badge: dept.badge || next[matchIdx].badge,
+              };
+              if (hasSnapshotChanged(next[matchIdx], mergedDept)) {
+                next[matchIdx] = mergedDept;
+                departmentsSynced += 1;
+                runCloudSync(() =>
+                  syncDepartmentToFirestore(activeStoreKey, mergedDept, branding, isCustomStore),
+                );
+              }
+            } else {
+              const createdDept: CatalogDepartment = {
+                id: dept.id || `dept-sheet-${nowTs}-${idx}`,
+                title: dept.title.trim(),
+                subtitle: dept.subtitle || 'Curated grocery aisles',
+                badge: dept.badge || 'Featured',
+              };
+              next.push(createdDept);
+              departmentsSynced += 1;
+              runCloudSync(() =>
+                syncDepartmentToFirestore(activeStoreKey, createdDept, branding, isCustomStore),
+              );
+            }
           });
-        }
-      });
-      if (!hasSnapshotChanged(prev, next)) {
-        return prev;
+          return hasSnapshotChanged(prev, next) ? next : prev;
+        });
       }
-      return next;
-    });
-    logger.trackStateTransition('CATALOG', 'SHEET_PRODUCTS_UPSERTED', {
-      incomingCount: incoming.length,
-      added,
-      updated,
-    });
-    return { added, updated };
-  }, []);
+
+      if (incomingCats.length > 0 || incomingSubs.length > 0 || incomingProducts.length > 0) {
+        setCategories((prev) => {
+          let next = [...prev];
+
+          incomingCats.forEach((cat, idx) => {
+            const matchIdx = next.findIndex(
+              (c) =>
+                (cat.id && c.id === cat.id) ||
+                c.name.trim().toLowerCase() === cat.name.trim().toLowerCase(),
+            );
+            if (matchIdx >= 0) {
+              const mergedSubs =
+                cat.subcategories.length > 0 ? cat.subcategories : next[matchIdx].subcategories;
+              const mergedCat: CatalogCategory = {
+                ...next[matchIdx],
+                name: cat.name.trim(),
+                department: cat.department || next[matchIdx].department,
+                subcategories: mergedSubs,
+                active: cat.active,
+                imageUrl: cat.imageUrl || next[matchIdx].imageUrl,
+              };
+              if (hasSnapshotChanged(next[matchIdx], mergedCat)) {
+                next[matchIdx] = mergedCat;
+                categoriesSynced += 1;
+                runCloudSync(() =>
+                  syncCategoryToFirestore(activeStoreKey, mergedCat, branding, isCustomStore),
+                );
+              }
+            } else {
+              const createdCat: CatalogCategory = {
+                id: cat.id || `cat-sheet-${nowTs}-${idx}`,
+                name: cat.name.trim(),
+                department: cat.department || 'Fresh & Daily Staples',
+                subcategories: cat.subcategories.length > 0 ? cat.subcategories : ['General'],
+                active: cat.active,
+                imageUrl: cat.imageUrl || defaultImageForCategory(cat.name),
+              };
+              next.push(createdCat);
+              categoriesSynced += 1;
+              runCloudSync(() =>
+                syncCategoryToFirestore(activeStoreKey, createdCat, branding, isCustomStore),
+              );
+            }
+          });
+
+          incomingSubs.forEach((subRow) => {
+            next = ensureCategoryAndSubcategoryHierarchy(next, {
+              categoryName: subRow.category,
+              subcategoryName: subRow.subcategory,
+              department: subRow.department,
+              imageUrl: defaultImageForCategory(subRow.category),
+            });
+          });
+
+          incomingProducts.forEach((item) => {
+            next = ensureCategoryAndSubcategoryHierarchy(next, {
+              categoryName: item.category,
+              subcategoryName: item.subcategory,
+              department: item.department,
+              imageUrl: item.imageUrl || defaultImageForCategory(item.category),
+            });
+          });
+
+          return hasSnapshotChanged(prev, next) ? next : prev;
+        });
+      }
+
+      if (incomingProducts.length > 0) {
+        setProducts((prev) => {
+          const next = [...prev];
+          incomingProducts.forEach((item, idx) => {
+            const { department: _ignoredDept, ...productFields } = item;
+            const existingIndex = next.findIndex(
+              (p) => p.sku.toLowerCase() === productFields.sku.toLowerCase(),
+            );
+            const resolvedImg =
+              productFields.imageUrl || defaultImageForCategory(productFields.category);
+            if (existingIndex >= 0) {
+              const mergedItem: Product = {
+                ...next[existingIndex],
+                ...productFields,
+                oldPrice: productFields.oldPrice || undefined,
+                imageUrl: productFields.imageUrl || next[existingIndex].imageUrl || resolvedImg,
+              };
+              if (hasSnapshotChanged(next[existingIndex], mergedItem)) {
+                updated += 1;
+                next[existingIndex] = mergedItem;
+                localCatalogTimestampsRef.current[mergedItem.id] = nowTs;
+                deletedProductIdsRef.current.delete(mergedItem.id);
+                changedEntries.push({ ...mergedItem, updatedAt: nowTs });
+                runCloudSync(() =>
+                  syncProductToFirestore(activeStoreKey, mergedItem, branding, isCustomStore),
+                );
+              }
+            } else {
+              added += 1;
+              const created: Product = {
+                ...productFields,
+                imageUrl: resolvedImg,
+                id: `prd-sheet-${nowTs}-${idx}`,
+              };
+              next.push(created);
+              localCatalogTimestampsRef.current[created.id] = nowTs;
+              deletedProductIdsRef.current.delete(created.id);
+              changedEntries.push({ ...created, updatedAt: nowTs });
+              runCloudSync(() =>
+                syncProductToFirestore(activeStoreKey, created, branding, isCustomStore),
+              );
+            }
+          });
+          if (!hasSnapshotChanged(prev, next)) {
+            return prev;
+          }
+          persistCatalogSyncMetadata();
+          pushCatalogProductsToServer(activeStoreKey, changedEntries);
+          return next;
+        });
+      }
+
+      logger.trackStateTransition('CATALOG', 'SHEET_CATALOG_UPSERTED', {
+        incomingProducts: incomingProducts.length,
+        incomingCategories: incomingCats.length,
+        incomingDepartments: incomingDepts.length,
+        added,
+        updated,
+        categoriesSynced,
+        departmentsSynced,
+      });
+      return { added, updated, categoriesSynced, departmentsSynced };
+    },
+    [
+      activeStoreKey,
+      branding,
+      isCustomStore,
+      persistCatalogSyncMetadata,
+      pushCatalogProductsToServer,
+      runCloudSync,
+    ],
+  );
+
+  const upsertProductsFromSheet = useCallback(
+    (incoming: Omit<Product, 'id'>[]) => {
+      const { added, updated } = upsertCatalogFromSheet({ products: incoming });
+      return { added, updated };
+    },
+    [upsertCatalogFromSheet],
+  );
 
   const saveSheetSyncConfig = useCallback((config: GoogleSheetSyncConfig) => {
     setSheetSyncConfig(config);
@@ -1459,6 +2047,215 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     firebaseUser,
     sheetSyncConfig,
   };
+
+  const syncStoreOrdersAndProfilesNow = useCallback(async () => {
+    if (typeof window === 'undefined' || !navigator.onLine) return;
+    try {
+      const storeKey = backgroundPullStateRef.current.activeStoreKey || activeStoreKey;
+      const phoneDigits = normalizePhoneKey(
+        localStorage.getItem('gf_customer_phone_v2') || '',
+      );
+      const queryParams = new URLSearchParams({ storeKey });
+      if (phoneDigits) {
+        queryParams.set('phoneKey', phoneDigits);
+      }
+      const res = await fetch(`/api/store-sync/pull?${queryParams.toString()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        orders?: Order[];
+        storeCustomers?: StoreCustomer[];
+        catalogProducts?: SyncedProductEntry[];
+        deletedProductIds?: string[];
+        customerProfile?: {
+          name?: string;
+          phone?: string;
+          status?: 'ACTIVE' | 'DISABLED';
+          addresses?: unknown[];
+          selectedAddressId?: string;
+        } | null;
+      };
+
+      const incomingOrders = Array.isArray(data.orders) ? data.orders : [];
+      const incomingCustomers = Array.isArray(data.storeCustomers) ? data.storeCustomers : [];
+      const incomingCatalogProducts = Array.isArray(data.catalogProducts) ? data.catalogProducts : [];
+      const incomingDeletedIds = Array.isArray(data.deletedProductIds) ? data.deletedProductIds : [];
+
+      incomingDeletedIds.forEach((delId) => {
+        if (!localCatalogTimestampsRef.current[delId]) {
+          deletedProductIdsRef.current.add(delId);
+        }
+      });
+
+      if (incomingCatalogProducts.length > 0 || incomingDeletedIds.length > 0) {
+        setProducts((prev) => {
+          const mergedRes = mergeSyncedCatalogProducts(
+            prev,
+            incomingCatalogProducts,
+            deletedProductIdsRef.current,
+            localCatalogTimestampsRef.current,
+          );
+          localCatalogTimestampsRef.current = mergedRes.nextTimestamps;
+          persistCatalogSyncMetadata();
+          return hasSnapshotChanged(prev, mergedRes.products) ? mergedRes.products : prev;
+        });
+      }
+
+      let latestOrders = incomingOrders;
+      setOrders((prev) => {
+        const merged = mergeOrdersLists(prev, incomingOrders);
+        latestOrders = merged;
+        return hasSnapshotChanged(prev, merged) ? merged : prev;
+      });
+
+      setStoreCustomers((prev) => {
+        const merged = mergeStoreCustomersLists(
+          prev,
+          incomingCustomers,
+          latestOrders,
+          deletedCustomerPhonesRef.current,
+        );
+        return hasSnapshotChanged(prev, merged) ? merged : prev;
+      });
+
+      if (data.customerProfile) {
+        window.dispatchEvent(
+          new CustomEvent('gf-customer-profile-synced', { detail: data.customerProfile }),
+        );
+      }
+    } catch {
+      // Keep local state resilient when offline
+    }
+  }, [activeStoreKey, persistCatalogSyncMetadata]);
+
+  // Pull shared orders, customer profiles & catalog price overrides immediately on mount / store switch, and sync across same-browser tabs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    void syncStoreOrdersAndProfilesNow();
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (!e.key || e.newValue === null) return;
+      if (e.key === 'gf_orders_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as Order[];
+          if (Array.isArray(parsed)) {
+            setOrders((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORE_CUSTOMERS_STORAGE_KEY) {
+        try {
+          const parsed = JSON.parse(e.newValue) as StoreCustomer[];
+          if (Array.isArray(parsed)) {
+            setStoreCustomers((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_products_v2') {
+        try {
+          const parsed = JSON.parse(e.newValue) as Product[];
+          if (Array.isArray(parsed)) {
+            setProducts((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_categories_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as CatalogCategory[];
+          if (Array.isArray(parsed)) {
+            setCategories((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_departments_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as CatalogDepartment[];
+          if (Array.isArray(parsed)) {
+            setDepartments((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_banners_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as SlideBanner[];
+          if (Array.isArray(parsed)) {
+            setBanners((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_branding_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as StoreBranding;
+          if (parsed && typeof parsed === 'object') {
+            setBranding((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_coupons_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as Coupon[];
+          if (Array.isArray(parsed)) {
+            setCoupons((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_shipping_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as ShippingMethod[];
+          if (Array.isArray(parsed)) {
+            setShippingMethods((prev) => (hasSnapshotChanged(prev, parsed) ? parsed : prev));
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_catalog_sync_ts_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as Record<string, number>;
+          if (parsed && typeof parsed === 'object') {
+            localCatalogTimestampsRef.current = parsed;
+          }
+        } catch {
+          // ignore
+        }
+      } else if (e.key === 'gf_deleted_product_ids_v1') {
+        try {
+          const parsed = JSON.parse(e.newValue) as string[];
+          if (Array.isArray(parsed)) {
+            deletedProductIdsRef.current = new Set(parsed);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const handleFastStoreSync = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void syncStoreOrdersAndProfilesNow();
+      }
+    };
+
+    const fastSyncInterval = window.setInterval(handleFastStoreSync, 15000);
+    window.addEventListener('storage', handleStorageSync);
+    window.addEventListener('focus', handleFastStoreSync);
+    document.addEventListener('visibilitychange', handleFastStoreSync);
+    return () => {
+      window.clearInterval(fastSyncInterval);
+      window.removeEventListener('storage', handleStorageSync);
+      window.removeEventListener('focus', handleFastStoreSync);
+      document.removeEventListener('visibilitychange', handleFastStoreSync);
+    };
+  }, [syncStoreOrdersAndProfilesNow]);
 
   // Silent 1-minute background pull across mobile, tablet, and desktop web without interrupting UI
   useEffect(() => {
@@ -1502,9 +2299,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           setCategories((prev) =>
             hasSnapshotChanged(prev, pulled.categories) ? pulled.categories : prev,
           );
-          setProducts((prev) =>
-            hasSnapshotChanged(prev, pulled.products) ? pulled.products : prev,
-          );
+          setProducts((prev) => {
+            const merged = mergeCloudCatalogWithLocalEdits(
+              prev,
+              pulled.products,
+              localCatalogTimestampsRef.current,
+              deletedProductIdsRef.current,
+              isFirebaseVerifiedSession(),
+            );
+            return hasSnapshotChanged(prev, merged) ? merged : prev;
+          });
           setBanners((prev) => (hasSnapshotChanged(prev, pulled.banners) ? pulled.banners : prev));
           setCoupons((prev) => (hasSnapshotChanged(prev, pulled.coupons) ? pulled.coupons : prev));
           setShippingMethods((prev) =>
@@ -1512,7 +2316,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           );
         }
 
-        // 2. Pull latest private orders & admin tenants silently when session is verified
+        // 2. Pull shared backend orders, customer profiles & catalog price overrides across mobile, tablet, and web
+        await syncStoreOrdersAndProfilesNow();
+
+        // 3. Pull latest private orders & admin tenants silently when Firebase session is verified
         const fbUser = backgroundPullStateRef.current.firebaseUser;
         if (fbUser && fbUser.emailVerified) {
           const pulledOrders = await pullStoreOrdersFromFirestore(
@@ -1520,7 +2327,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             storeOwnerUidRef.current || fbUser.uid,
           );
           if (pulledOrders) {
-            setOrders((prev) => (hasSnapshotChanged(prev, pulledOrders) ? pulledOrders : prev));
+            setOrders((prev) => {
+              const merged = mergeOrdersLists(prev, pulledOrders);
+              return hasSnapshotChanged(prev, merged) ? merged : prev;
+            });
           }
           if (fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
             const cloudTenants = await fetchAllTenantsForAdminFromFirestore();
@@ -1535,29 +2345,78 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        // 3. Pull linked Google Sheet backend catalog silently if Auto-Sync is enabled
+        // 4. Pull linked Google Sheet backend catalog silently if Auto-Sync is enabled
         const sheetCfg = backgroundPullStateRef.current.sheetSyncConfig;
         if (sheetCfg.autoSyncEnabled && sheetCfg.sheetUrl.trim()) {
           try {
-            const res = await fetch('/api/sync-google-sheet', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              cache: 'no-store',
-              body: JSON.stringify({ sheetUrl: sheetCfg.sheetUrl.trim() }),
-            });
-            if (res.ok) {
-              const data = (await res.json()) as {
-                products?: Omit<Product, 'id'>[];
-                syncedAt?: string;
-              };
-              if (Array.isArray(data.products) && data.products.length > 0) {
-                const { added, updated } = upsertProductsFromSheet(data.products);
-                if (added > 0 || updated > 0) {
+            const sheetsToken = await getGoogleSheetsAccessToken();
+            const spreadsheetId = extractSpreadsheetIdFromUrl(sheetCfg.sheetUrl);
+            if (
+              sheetsToken &&
+              spreadsheetId &&
+              !spreadsheetId.includes('1GrocerFlowCatalogAutoSyncDemoSheet2026')
+            ) {
+              const res = await fetch('/api/google-sheets/pull', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${sheetsToken}`,
+                },
+                cache: 'no-store',
+                body: JSON.stringify({
+                  spreadsheetId,
+                  currencyCode: branding.currencyCode || 'QAR',
+                }),
+              });
+              if (res.status === 401) {
+                clearExpiredGoogleSheetsToken();
+              } else if (res.ok) {
+                const data = (await res.json()) as {
+                  products?: SheetProductInput[];
+                  departments?: SheetDepartmentInput[];
+                  categories?: SheetCategoryInput[];
+                  subcategories?: SheetSubcategoryRow[];
+                  syncedAt?: string;
+                };
+                const { added, updated, categoriesSynced, departmentsSynced } =
+                  upsertCatalogFromSheet({
+                    departments: data.departments,
+                    categories: data.categories,
+                    subcategories: data.subcategories,
+                    products: data.products,
+                  });
+                if (added > 0 || updated > 0 || categoriesSynced > 0 || departmentsSynced > 0) {
                   setSheetSyncConfig((prev) => ({
                     ...prev,
                     lastSyncedAt: data.syncedAt || new Date().toLocaleTimeString(),
-                    lastSyncSummary: `Auto-pulled ${data.products!.length} rows (${added} new, ${updated} updated)`,
+                    lastSyncSummary: `Auto-synced ${data.products?.length ?? 0} products (${added} new, ${updated} updated, ${categoriesSynced} categories, ${departmentsSynced} departments)`,
                   }));
+                }
+              }
+            } else {
+              const res = await fetch('/api/sync-google-sheet', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                cache: 'no-store',
+                body: JSON.stringify({
+                  sheetUrl: sheetCfg.sheetUrl.trim(),
+                  currencyCode: branding.currencyCode || 'QAR',
+                }),
+              });
+              if (res.ok) {
+                const data = (await res.json()) as {
+                  products?: SheetProductInput[];
+                  syncedAt?: string;
+                };
+                if (Array.isArray(data.products) && data.products.length > 0) {
+                  const { added, updated } = upsertCatalogFromSheet({ products: data.products });
+                  if (added > 0 || updated > 0) {
+                    setSheetSyncConfig((prev) => ({
+                      ...prev,
+                      lastSyncedAt: data.syncedAt || new Date().toLocaleTimeString(),
+                      lastSyncSummary: `Auto-pulled ${data.products!.length} rows (${added} new, ${updated} updated)`,
+                    }));
+                  }
                 }
               }
             }
@@ -1584,14 +2443,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     };
 
     window.addEventListener('online', handleVisibilityOrOnline);
+    window.addEventListener('focus', handleVisibilityOrOnline);
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
 
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener('online', handleVisibilityOrOnline);
+      window.removeEventListener('focus', handleVisibilityOrOnline);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
     };
-  }, [upsertProductsFromSheet]);
+  }, [upsertCatalogFromSheet, syncStoreOrdersAndProfilesNow, branding.currencyCode]);
 
   const addBanner = useCallback(
     (banner: Omit<SlideBanner, 'id'>) => {
@@ -1855,19 +2716,269 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     (orderId: string, status: OrderStatus) => {
       setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
       runCloudSync(() => syncOrderStatusToFirestore(activeStoreKey, orderId, status));
+      void fetch('/api/store-sync/order-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storeKey: activeStoreKey, orderId, status }),
+      }).catch(() => {});
       logger.trackStateTransition('ORDER', 'ORDER_STATUS_UPDATED', { orderId, status });
     },
     [activeStoreKey, runCloudSync],
   );
 
+  const registerOrSyncStoreCustomer = useCallback(
+    (input: {
+      name: string;
+      phone?: string;
+      email?: string;
+      authProvider?: 'mobile' | 'email' | 'google';
+    }): { ok: boolean; error?: string; customer?: StoreCustomer } => {
+      const phoneKey = normalizeCustomerPhoneKey(input.phone || '');
+      const formattedPhone = phoneKey ? formatCustomerPhoneDisplay(input.phone || '') : '';
+      const cleanEmail = normalizeLoginEmail(input.email || '');
+      if (!phoneKey && !cleanEmail) {
+        return { ok: false, error: 'Valid mobile number or email address is required.' };
+      }
+
+      if (phoneKey) {
+        deletedCustomerPhonesRef.current.delete(phoneKey);
+      }
+      const existing = storeCustomers.find((c) => {
+        if (phoneKey && normalizeCustomerPhoneKey(c.phone) === phoneKey) return true;
+        if (cleanEmail && c.email && normalizeLoginEmail(c.email) === cleanEmail) return true;
+        return false;
+      });
+      if (existing && existing.status === 'DISABLED') {
+        return {
+          ok: false,
+          error: 'Your customer account has been disabled by the store administrator.',
+        };
+      }
+
+      const nowLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const cleanName = input.name.trim();
+      const resolvedProvider =
+        input.authProvider ||
+        existing?.authProvider ||
+        (cleanEmail && !phoneKey ? 'email' : 'mobile');
+
+      const resolvedCustomer: StoreCustomer = existing
+        ? {
+            ...existing,
+            name: cleanName && cleanName !== 'Customer' ? cleanName : existing.name,
+            phone: formattedPhone || existing.phone,
+            email: cleanEmail || existing.email,
+            authProvider: resolvedProvider,
+            tenantStore: branding.storeName || existing.tenantStore,
+            storeKey: activeStoreKey,
+            lastActive: nowLabel,
+          }
+        : {
+            id: `cust-${(phoneKey || cleanEmail.replace(/[^a-z0-9]/g, '')).slice(0, 16)}-${Date.now().toString(36)}`,
+            name: cleanName || (cleanEmail ? cleanEmail.split('@')[0] : 'Storefront Customer'),
+            phone: formattedPhone,
+            email: cleanEmail || undefined,
+            authProvider: resolvedProvider,
+            tenantStore: branding.storeName || 'Daily Essentials',
+            storeKey: activeStoreKey,
+            status: 'ACTIVE',
+            ordersCount: 0,
+            totalSpentNumeric: 0,
+            lastActive: nowLabel,
+            createdAt: nowLabel,
+          };
+
+      if (existing) {
+        setStoreCustomers((prev) =>
+          prev.map((c) => (c.id === existing.id ? resolvedCustomer : c)),
+        );
+      } else {
+        setStoreCustomers((prev) => [resolvedCustomer, ...prev]);
+        logger.trackStateTransition('STATE', 'STORE_CUSTOMER_REGISTERED', {
+          customerId: resolvedCustomer.id,
+          storeKey: activeStoreKey,
+        });
+      }
+
+      if (formattedPhone || cleanEmail) {
+        void fetch('/api/store-sync/customer-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storeKey: activeStoreKey,
+            storeName: branding.storeName || 'Daily Essentials',
+            phone: formattedPhone,
+            email: cleanEmail || undefined,
+            name: resolvedCustomer.name,
+          }),
+        }).catch(() => {});
+      }
+
+      return { ok: true, customer: resolvedCustomer };
+    },
+    [storeCustomers, branding.storeName, activeStoreKey],
+  );
+
+  const toggleStoreCustomerStatus = useCallback(
+    (customerId: string) => {
+      const target = storeCustomers.find((c) => c.id === customerId);
+      const nextStatus: 'ACTIVE' | 'DISABLED' =
+        target?.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+      setStoreCustomers((prev) =>
+        prev.map((c) =>
+          c.id === customerId
+            ? { ...c, status: c.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' }
+            : c,
+        ),
+      );
+      void fetch('/api/store-sync/customer-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerId,
+          phone: target?.phone || '',
+          email: target?.email || '',
+          status: nextStatus,
+        }),
+      }).catch(() => {});
+      logger.trackStateTransition('ADMIN', 'STORE_CUSTOMER_STATUS_TOGGLED', { customerId });
+    },
+    [storeCustomers],
+  );
+
+  const deleteStoreCustomer = useCallback(
+    (customerId: string) => {
+      const target = storeCustomers.find((c) => c.id === customerId);
+      setStoreCustomers((prev) => prev.filter((c) => c.id !== customerId));
+      if (target) {
+        const phoneKey = normalizeCustomerPhoneKey(target.phone);
+        if (phoneKey) {
+          deletedCustomerPhonesRef.current.add(phoneKey);
+        }
+        void fetch('/api/store-sync/customer-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerId,
+            phone: target.phone,
+            email: target.email,
+          }),
+        }).catch(() => {});
+        try {
+          const accounts = loadStored<Record<string, { name: string; pin: string }>>(
+            CUSTOMER_ACCOUNTS_STORAGE_KEY,
+            {},
+          );
+          if (phoneKey && accounts[phoneKey]) {
+            delete accounts[phoneKey];
+            localStorage.setItem(CUSTOMER_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+          }
+          const currentSessionPhone = normalizeCustomerPhoneKey(
+            localStorage.getItem('gf_customer_phone_v2') || '',
+          );
+          if (phoneKey && currentSessionPhone === phoneKey) {
+            localStorage.setItem('gf_customer_session_v2', 'false');
+            localStorage.removeItem('gf_customer_name_v2');
+            localStorage.removeItem('gf_customer_phone_v2');
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+      logger.trackStateTransition('ADMIN', 'STORE_CUSTOMER_DELETED', { customerId });
+    },
+    [storeCustomers],
+  );
+
   const createStoreOrder = useCallback(
     (order: Omit<Order, 'id'>): Order => {
+      const resolvedOrderNo =
+        order.orderNo && order.orderNo.trim() && order.orderNo !== '#ORD-NEW'
+          ? order.orderNo
+          : generateOrderNumber();
       const newOrder: Order = {
         ...order,
+        orderNo: resolvedOrderNo,
         id: `ord-${Date.now()}`,
       };
+      const nextOrderCount = orders.length + 1;
+      const orderAmount = parseFloat(String(newOrder.total || '').replace(/[^0-9.]/g, '')) || 0;
+      const phoneKey = normalizeCustomerPhoneKey(newOrder.phone);
+      const formattedPhone = formatCustomerPhoneDisplay(newOrder.phone);
+      const nowLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+
       setOrders((prev) => [newOrder, ...prev]);
+
+      if (phoneKey) {
+        setStoreCustomers((prev) => {
+          const idx = prev.findIndex((c) => normalizeCustomerPhoneKey(c.phone) === phoneKey);
+          if (idx >= 0) {
+            return prev.map((c, i) =>
+              i === idx
+                ? {
+                    ...c,
+                    name:
+                      newOrder.customer && newOrder.customer !== newOrder.phone
+                        ? newOrder.customer
+                        : c.name,
+                    tenantStore: branding.storeName || c.tenantStore,
+                    storeKey: activeStoreKey,
+                    ordersCount: c.ordersCount + 1,
+                    totalSpentNumeric: c.totalSpentNumeric + orderAmount,
+                    lastOrderNo: newOrder.orderNo,
+                    lastActive: 'Just now',
+                  }
+                : c,
+            );
+          }
+          return [
+            {
+              id: `cust-${phoneKey}-${Date.now().toString(36)}`,
+              name: newOrder.customer || formattedPhone || 'Customer',
+              phone: formattedPhone || newOrder.phone,
+              tenantStore: branding.storeName || 'Daily Essentials',
+              storeKey: activeStoreKey,
+              status: 'ACTIVE',
+              ordersCount: 1,
+              totalSpentNumeric: orderAmount,
+              lastOrderNo: newOrder.orderNo,
+              lastActive: 'Just now',
+              createdAt: nowLabel,
+            },
+            ...prev,
+          ];
+        });
+      }
+
+      setTenants((prev) =>
+        prev.map((t) =>
+          toStoreSlugKey(t.name) === activeStoreKey
+            ? {
+                ...t,
+                ordersLabel: `${nextOrderCount} ${nextOrderCount === 1 ? 'order' : 'orders'}`,
+              }
+            : t,
+        ),
+      );
+
       runCloudSync(() => syncNewOrderToFirestore(activeStoreKey, newOrder, branding, isCustomStore));
+      void fetch('/api/store-sync/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeKey: activeStoreKey,
+          storeName: branding.storeName || 'Daily Essentials',
+          order: newOrder,
+        }),
+      }).catch(() => {});
       logger.trackStateTransition('ORDER', 'ORDER_CREATED', {
         orderId: newOrder.id,
         orderNo: newOrder.orderNo,
@@ -1876,7 +2987,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
       return newOrder;
     },
-    [activeStoreKey, branding, isCustomStore, runCloudSync],
+    [orders.length, activeStoreKey, branding, isCustomStore, runCloudSync],
   );
 
   const applyWorkspaceSnapshot = useCallback(
@@ -2245,6 +3356,16 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Password must be at least 4 characters.' };
       }
 
+      const cleanPhone = user.phone?.trim() ? formatLoginPhone(user.phone) : undefined;
+      if (
+        cleanPhone &&
+        users.some(
+          (u) => u.phone && normalizeLoginPhone(u.phone) === normalizeLoginPhone(cleanPhone),
+        )
+      ) {
+        return { ok: false, error: 'An account with this mobile number already exists.' };
+      }
+
       const id = `usr-${Date.now()}`;
       const nowLabel = new Date().toLocaleDateString('en-US', {
         month: 'short',
@@ -2259,6 +3380,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         ...user,
         name: user.name.trim(),
         email: normalizedEmail,
+        phone: cleanPhone,
         password: trimmedPassword || undefined,
         inviteToken,
         id,
@@ -2267,9 +3389,24 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       };
 
       setUsers((prev) => [createdUser, ...prev]);
+      if (trimmedPassword) {
+        void fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: createdUser.name,
+            email: createdUser.email,
+            phone: createdUser.phone,
+            password: trimmedPassword,
+            role: createdUser.role,
+            tenantStore: createdUser.tenantStore,
+          }),
+        }).catch(() => {});
+      }
       logger.trackStateTransition('ADMIN', 'USER_INVITED', {
         userId: id,
         email: createdUser.email,
+        phone: createdUser.phone,
         role: createdUser.role,
         tenantStore: createdUser.tenantStore,
         passwordSet: Boolean(trimmedPassword),
@@ -2302,6 +3439,69 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       logger.trackStateTransition('ADMIN', 'USER_PASSWORD_UPDATED', {
         userId,
         email: target.email,
+      });
+      return { ok: true };
+    },
+    [users, authUser],
+  );
+
+  const updateUserCredentials = useCallback(
+    (
+      userId: string,
+      updates: { password?: string; phone?: string },
+    ): { ok: boolean; error?: string } => {
+      const target = users.find((u) => u.id === userId);
+      if (!target) {
+        return { ok: false, error: 'User account not found.' };
+      }
+      const trimmedPass = updates.password?.trim() || '';
+      if (trimmedPass && trimmedPass.length < 4) {
+        return { ok: false, error: 'Password must be at least 4 characters.' };
+      }
+      const rawPhone = updates.phone !== undefined ? updates.phone.trim() : target.phone || '';
+      const phoneDigits = normalizeLoginPhone(rawPhone);
+      if (updates.phone !== undefined && rawPhone && phoneDigits.length < 8) {
+        return { ok: false, error: 'Mobile number must contain at least 8 digits.' };
+      }
+      const formattedPhone = rawPhone ? formatLoginPhone(rawPhone) : undefined;
+      if (
+        phoneDigits &&
+        users.some(
+          (u) => u.id !== userId && u.phone && normalizeLoginPhone(u.phone) === phoneDigits,
+        )
+      ) {
+        return { ok: false, error: 'Another user already has this mobile number.' };
+      }
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === userId
+            ? {
+                ...u,
+                phone: updates.phone !== undefined ? formattedPhone : u.phone,
+                password: trimmedPass || u.password,
+                inviteToken: trimmedPass ? undefined : u.inviteToken,
+              }
+            : u,
+        ),
+      );
+      if (authUser?.id === userId) {
+        setAuthUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                phone: updates.phone !== undefined ? formattedPhone : prev.phone,
+                password: trimmedPass || prev.password,
+                inviteToken: trimmedPass ? undefined : prev.inviteToken,
+              }
+            : prev,
+        );
+      }
+      logger.trackStateTransition('ADMIN', 'USER_CREDENTIALS_UPDATED', {
+        userId,
+        email: target.email,
+        phoneUpdated: updates.phone !== undefined,
+        passwordUpdated: Boolean(trimmedPass),
       });
       return { ok: true };
     },
@@ -2354,36 +3554,132 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     [runCloudSync],
   );
 
+  const completePlatformSessionLogin = useCallback(
+    (matched: PlatformUser, targetRoute?: AppRoute): PlatformUser => {
+      const nowLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const updatedUser: PlatformUser = { ...matched, lastActive: nowLabel };
+      setUsers((prev) => {
+        const exists = prev.some((u) => u.id === matched.id || u.email.toLowerCase() === matched.email.toLowerCase());
+        if (exists) {
+          return prev.map((u) =>
+            u.id === matched.id || u.email.toLowerCase() === matched.email.toLowerCase()
+              ? updatedUser
+              : u,
+          );
+        }
+        return [updatedUser, ...prev];
+      });
+      setAuthUser(updatedUser);
+
+      // Switch active store workspace when signing into a specific merchant/staff store
+      if (updatedUser.role !== 'SUPER_ADMIN' && updatedUser.tenantStore) {
+        const targetKey = toStoreSlugKey(updatedUser.tenantStore);
+        if (targetKey !== activeStoreKey) {
+          const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
+            STORE_WORKSPACES_STORAGE_KEY,
+            {},
+          );
+          const matchedTenant = tenants.find(
+            (t) => toStoreSlugKey(t.name) === targetKey,
+          );
+          const nextSnapshot =
+            workspaces[targetKey] ||
+            (targetKey === DEMO_STORE_KEY
+              ? buildDemoStoreWorkspace()
+              : buildEmptyStoreWorkspace({
+                  storeName: updatedUser.tenantStore,
+                  customDomain: matchedTenant?.customDomain,
+                }));
+          applyWorkspaceSnapshot(targetKey, nextSnapshot);
+        }
+      }
+
+      const requested = targetRoute || pendingRedirectRoute;
+      let destination: AppRoute =
+        updatedUser.role === 'SUPER_ADMIN'
+          ? '/admin'
+          : updatedUser.role === 'STAFF'
+            ? '/orders'
+            : '/merchant';
+
+      if (requested && requested !== '/login' && requested !== '/') {
+        const isAdminRoute = requested.startsWith('/admin');
+        if (!isAdminRoute || updatedUser.role === 'SUPER_ADMIN') {
+          destination = requested;
+        }
+      }
+
+      logger.trackAuthEvent('LOGIN_SUCCESS', {
+        userId: updatedUser.id,
+        email: updatedUser.email,
+        phone: updatedUser.phone,
+        role: updatedUser.role,
+        tenantStore: updatedUser.tenantStore,
+        destination,
+      });
+
+      setPendingRedirectRoute(null);
+      navigate(destination);
+      showToast(`Signed in as ${updatedUser.name} (${updatedUser.role})`);
+      return updatedUser;
+    },
+    [
+      tenants,
+      activeStoreKey,
+      applyWorkspaceSnapshot,
+      pendingRedirectRoute,
+      navigate,
+      showToast,
+    ],
+  );
+
   const loginWithCredentials = useCallback(
     (
-      email: string,
+      identifier: string,
       password: string,
       targetRoute?: AppRoute,
+      method?: 'email' | 'mobile',
     ): { ok: boolean; error?: string; user?: PlatformUser } => {
-      const normalizedEmail = email.trim().toLowerCase();
+      const trimmedIdentifier = identifier.trim();
       const trimmedPass = password.trim();
-      if (!normalizedEmail) {
-        logger.trackAuthEvent('LOGIN_FAILURE', { reason: 'EMPTY_EMAIL' });
-        return { ok: false, error: 'Please enter your work email address.' };
+      const inferredMethod: 'email' | 'mobile' =
+        method || (trimmedIdentifier.includes('@') ? 'email' : 'mobile');
+
+      if (!trimmedIdentifier) {
+        logger.trackAuthEvent('LOGIN_FAILURE', { reason: 'EMPTY_IDENTIFIER', method: inferredMethod });
+        return {
+          ok: false,
+          error:
+            inferredMethod === 'mobile'
+              ? 'Please enter your registered mobile number.'
+              : 'Please enter your work email address.',
+        };
       }
       if (!trimmedPass || trimmedPass.length < 4) {
         logger.trackAuthEvent('LOGIN_FAILURE', {
-          email: normalizedEmail,
+          identifier: trimmedIdentifier,
           reason: 'INVALID_PASSWORD_LENGTH',
         });
         return { ok: false, error: 'Please enter a valid password (minimum 4 characters).' };
       }
 
-      const matched = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+      const matched = findPlatformUserByIdentifier(users, trimmedIdentifier, inferredMethod);
       if (!matched) {
         logger.trackAuthEvent('LOGIN_FAILURE', {
-          email: normalizedEmail,
+          identifier: trimmedIdentifier,
+          method: inferredMethod,
           reason: 'ACCOUNT_NOT_FOUND',
         });
         return {
           ok: false,
           error:
-            'No account found with that email. Please check your email address or register a new merchant store.',
+            inferredMethod === 'mobile'
+              ? 'No account found with that mobile number. Check your number or register a store.'
+              : 'No account found with that email. Please check your email address or register a new merchant store.',
         };
       }
 
@@ -2422,76 +3718,75 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Invalid password for this account. Please try again.' };
       }
 
-      const nowLabel = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
-      const updatedUser: PlatformUser = { ...matched, lastActive: nowLabel };
-      setUsers((prev) => prev.map((u) => (u.id === matched.id ? updatedUser : u)));
-      setAuthUser(updatedUser);
-
-      // Switch active store workspace when signing into a specific merchant/staff store
-      if (updatedUser.role !== 'SUPER_ADMIN' && updatedUser.tenantStore) {
-        const targetKey = toStoreSlugKey(updatedUser.tenantStore);
-        if (targetKey !== activeStoreKey) {
-          const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
-            STORE_WORKSPACES_STORAGE_KEY,
-            {},
-          );
-          const matchedTenant = tenants.find(
-            (t) => toStoreSlugKey(t.name) === targetKey,
-          );
-          const nextSnapshot =
-            workspaces[targetKey] ||
-            (targetKey === DEMO_STORE_KEY
-              ? buildDemoStoreWorkspace()
-              : buildEmptyStoreWorkspace({
-                  storeName: updatedUser.tenantStore,
-                  customDomain: matchedTenant?.customDomain,
-                }));
-          applyWorkspaceSnapshot(targetKey, nextSnapshot);
-        }
-      }
-
-      // Determine destination route based on role and requested targetRoute
-      const requested = targetRoute || pendingRedirectRoute;
-      let destination: AppRoute =
-        updatedUser.role === 'SUPER_ADMIN'
-          ? '/admin'
-          : updatedUser.role === 'STAFF'
-            ? '/orders'
-            : '/merchant';
-
-      if (requested && requested !== '/login' && requested !== '/') {
-        const isAdminRoute = requested.startsWith('/admin');
-        if (!isAdminRoute || updatedUser.role === 'SUPER_ADMIN') {
-          destination = requested;
-        }
-      }
-
-      logger.trackAuthEvent('LOGIN_SUCCESS', {
-        userId: updatedUser.id,
-        email: updatedUser.email,
-        role: updatedUser.role,
-        tenantStore: updatedUser.tenantStore,
-        destination,
-      });
-
-      setPendingRedirectRoute(null);
-      navigate(destination);
-      showToast(`Signed in as ${updatedUser.name} (${updatedUser.role})`);
+      const updatedUser = completePlatformSessionLogin(matched, targetRoute);
       return { ok: true, user: updatedUser };
     },
-    [
-      users,
-      tenants,
-      activeStoreKey,
-      applyWorkspaceSnapshot,
-      pendingRedirectRoute,
-      navigate,
-      showToast,
-    ],
+    [users, completePlatformSessionLogin],
+  );
+
+  const loginWithMultiMethod = useCallback(
+    async (input: {
+      method: 'email' | 'mobile';
+      identifier: string;
+      password: string;
+      targetRoute?: AppRoute;
+    }): Promise<{ ok: boolean; error?: string; user?: PlatformUser }> => {
+      const localAttempt = loginWithCredentials(
+        input.identifier,
+        input.password,
+        input.targetRoute,
+        input.method,
+      );
+      if (localAttempt.ok) {
+        return localAttempt;
+      }
+
+      // Check server scrypt credentials ledger (supports cross-device registered merchants/staff)
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: input.identifier,
+            password: input.password,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          user?: {
+            email: string;
+            phone?: string;
+            name: string;
+            role: 'SUPER_ADMIN' | 'MERCHANT' | 'STAFF';
+            tenantStore: string;
+          };
+        };
+        if (res.ok && data.ok && data.user) {
+          const syncedUser: PlatformUser = {
+            id: `usr-${Date.now()}`,
+            name: data.user.name,
+            email: data.user.email,
+            phone: data.user.phone || undefined,
+            role: data.user.role,
+            tenantStore: data.user.tenantStore,
+            lastActive: 'Active',
+            status: 'ACTIVE',
+            password: input.password.trim(),
+          };
+          const loggedIn = completePlatformSessionLogin(syncedUser, input.targetRoute);
+          return { ok: true, user: loggedIn };
+        }
+        if (res.status === 401 && data.error) {
+          return { ok: false, error: data.error };
+        }
+      } catch {
+        // continue to Firebase Email/Password check below if configured
+      }
+
+      return localAttempt;
+    },
+    [loginWithCredentials, completePlatformSessionLogin],
   );
 
   const completeInvitedUserPassword = useCallback(
@@ -2627,16 +3922,31 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'An account with this email already exists. Please sign in.' };
       }
 
+      const cleanPhoneDigits = normalizeLoginPhone(cleanPhone);
+      if (
+        cleanPhoneDigits &&
+        users.some(
+          (u) => u.phone && normalizeLoginPhone(u.phone) === cleanPhoneDigits,
+        )
+      ) {
+        return {
+          ok: false,
+          error: 'An account with this mobile number already exists. Please sign in.',
+        };
+      }
+
       const nowLabel = new Date().toLocaleDateString('en-US', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
       });
 
+      const formattedPhone = cleanPhone ? formatLoginPhone(cleanPhone) : undefined;
       const newUser: PlatformUser = {
         id: `usr-${Date.now()}`,
         name: cleanName,
         email: cleanEmail,
+        phone: formattedPhone,
         role: 'MERCHANT',
         tenantStore: cleanStore,
         lastActive: nowLabel,
@@ -2670,9 +3980,22 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       applyWorkspaceSnapshot(uniqueStoreKey, emptyWorkspace);
       setAuthUser(newUser);
       setPendingRedirectRoute(null);
+      void fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newUser.name,
+          email: newUser.email,
+          phone: newUser.phone,
+          password: cleanPass,
+          role: newUser.role,
+          tenantStore: newUser.tenantStore,
+        }),
+      }).catch(() => {});
       logger.trackAuthEvent('REGISTER_SUCCESS', {
         userId: newUser.id,
         email: newUser.email,
+        phone: newUser.phone,
         role: newUser.role,
         tenantStore: newUser.tenantStore,
         emptyStoreInitialized: true,
@@ -2690,7 +4013,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
-      await syncStoreBrandingToFirestore(activeStoreKey, branding, isCustomStore);
+      const writeAccess = await canCurrentUserWriteStoreInFirestore(activeStoreKey);
+      if (!writeAccess.canWrite) {
+        showToast(
+          `${branding.storeName} is owned in Cloud DB by another account. Sign in with the store owner account or create your own store to sync.`,
+        );
+        return;
+      }
+
+      const synced = await syncStoreBrandingToFirestore(activeStoreKey, branding, isCustomStore);
+      if (!synced) {
+        showToast(
+          `${branding.storeName} is owned in Cloud DB by another account. Sign in with the store owner account or create your own store to sync.`,
+        );
+        return;
+      }
       const matchedTenant = tenants.find((t) => toStoreSlugKey(t.name) === activeStoreKey);
       if (matchedTenant) {
         await syncTenantToFirestore(matchedTenant, activeStoreKey);
@@ -2711,7 +4048,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           syncShippingMethodToFirestore(activeStoreKey, m, branding, isCustomStore),
         ),
       ]);
-      if (auth.currentUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+      if (await isCurrentUserAdminInFirestore()) {
         await syncSystemSettingsToFirestore(systemSettings);
       }
       showToast(`Synced ${branding.storeName} to Firebase Cloud Database`);
@@ -2851,6 +4188,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       }
     : null;
 
+  const storeOrdersByKey = React.useMemo(() => {
+    const map: Record<string, Order[]> = {};
+    const workspaces = loadStored<Record<string, StoreWorkspaceSnapshot>>(
+      STORE_WORKSPACES_STORAGE_KEY,
+      {},
+    );
+    Object.entries(workspaces).forEach(([key, ws]) => {
+      if (ws && Array.isArray(ws.orders)) {
+        map[key] = ws.orders;
+      }
+    });
+    map[activeStoreKey] = orders;
+    return map;
+  }, [activeStoreKey, orders]);
+
   return (
     <AppStateContext.Provider
       value={{
@@ -2870,6 +4222,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         syncWorkspaceToCloudNow,
         loginWithCredentials,
+        loginWithMultiMethod,
         completeInvitedUserPassword,
         registerMerchantAccount,
         logout,
@@ -2896,6 +4249,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         updateProductPricingAvailability,
         deleteProduct,
         upsertProductsFromSheet,
+        upsertCatalogFromSheet,
         sheetSyncConfig,
         saveSheetSyncConfig,
         banners,
@@ -2916,6 +4270,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         orders,
         updateOrderStatus,
         createStoreOrder,
+        storeCustomers,
+        registerOrSyncStoreCustomer,
+        toggleStoreCustomerStatus,
+        deleteStoreCustomer,
+        storeOrdersByKey,
+        syncStoreOrdersAndProfilesNow,
         tenants,
         addTenant,
         updateTenant,
@@ -2927,6 +4287,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         users,
         inviteUser,
         setUserPassword,
+        updateUserCredentials,
         deleteUser,
         toggleUserStatus,
         systemSettings,

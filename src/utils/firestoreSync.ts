@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -54,6 +55,7 @@ import {
 import { cleanDomainForEnv } from './freshStoreConfig';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'murshid.lk@gmail.com';
+let cachedAdminCheck: { uid: string; isAdmin: boolean } | null = null;
 
 export function isFirebaseVerifiedSession(): boolean {
   return Boolean(auth.currentUser && auth.currentUser.emailVerified);
@@ -64,6 +66,50 @@ export function isFirebaseBootstrappedAdmin(): boolean {
     isFirebaseVerifiedSession() &&
       auth.currentUser?.email?.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL,
   );
+}
+
+export async function isCurrentUserAdminInFirestore(): Promise<boolean> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return false;
+  if (isFirebaseBootstrappedAdmin()) return true;
+  const uid = auth.currentUser.uid;
+  if (cachedAdminCheck && cachedAdminCheck.uid === uid) {
+    return cachedAdminCheck.isAdmin;
+  }
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    const isAdmin = adminSnap.exists();
+    cachedAdminCheck = { uid, isAdmin };
+    return isAdmin;
+  } catch {
+    return false;
+  }
+}
+
+export async function canCurrentUserWriteStoreInFirestore(
+  rawStoreId: string,
+): Promise<{ canWrite: boolean; ownerUid?: string }> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) {
+    return { canWrite: false };
+  }
+  const storeId = sanitizeDocId(rawStoreId, 'store');
+  const uid = auth.currentUser.uid;
+  const isAdmin = await isCurrentUserAdminInFirestore();
+  if (isAdmin) {
+    return { canWrite: true, ownerUid: uid };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'stores', storeId));
+    if (!snap.exists()) {
+      return { canWrite: true, ownerUid: uid };
+    }
+    const existingOwner = String((snap.data() as { ownerUid?: string }).ownerUid || '');
+    return {
+      canWrite: existingOwner === uid,
+      ownerUid: existingOwner || undefined,
+    };
+  } catch {
+    return { canWrite: false };
+  }
 }
 
 export async function resolveStoreIdByDomainFromFirestore(
@@ -262,6 +308,7 @@ export async function pullPublicStorefrontFromFirestore(
     collection(db, 'stores'),
     where('storeId', '==', storeId),
     where('isPublic', '==', true),
+    limit(1),
   );
   const storeSnap = await getDocs(storeQuery);
   if (storeSnap.empty) return null;
@@ -272,7 +319,11 @@ export async function pullPublicStorefrontFromFirestore(
     subName: string,
     mapper: (d: Record<string, unknown>, id: string) => T,
   ): Promise<T[]> => {
-    const q = query(collection(db, 'stores', storeId, subName), where('isPublic', '==', true));
+    const q = query(
+      collection(db, 'stores', storeId, subName),
+      where('isPublic', '==', true),
+      limit(500),
+    );
     const snap = await getDocs(q);
     return snap.docs.map((docSnap) => mapper(docSnap.data() as Record<string, unknown>, docSnap.id));
   };
@@ -297,19 +348,33 @@ export async function pullPublicStorefrontFromFirestore(
   };
 }
 
+function buildScopedOrdersQuery(storeId: string, storeOwnerUid: string) {
+  const baseCol = collection(db, 'stores', storeId, 'orders');
+  if (isFirebaseBootstrappedAdmin()) {
+    return query(baseCol, limit(200));
+  }
+  const currentUid = auth.currentUser?.uid || '';
+  if (!storeOwnerUid || storeOwnerUid === currentUid) {
+    return query(baseCol, where('storeOwnerUid', '==', currentUid), limit(200));
+  }
+  return query(baseCol, where('customerUid', '==', currentUid), limit(100));
+}
+
 export async function pullStoreOrdersFromFirestore(
   rawStoreId: string,
   ownerUid: string,
 ): Promise<Order[] | null> {
-  if (!isFirebaseVerifiedSession()) return null;
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return null;
   const storeId = sanitizeDocId(rawStoreId, 'store');
-  const baseCol = collection(db, 'stores', storeId, 'orders');
-  const q = isFirebaseBootstrappedAdmin()
-    ? query(baseCol)
-    : query(baseCol, where('storeOwnerUid', '==', ownerUid));
-  const snap = await getDocs(q);
-  if (snap.empty) return null;
-  return snap.docs.map((docSnap) => mapOrderDoc(docSnap.data() as Record<string, unknown>, docSnap.id));
+  const path = `stores/${storeId}/orders`;
+  try {
+    const q = buildScopedOrdersQuery(storeId, ownerUid);
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    return snap.docs.map((docSnap) => mapOrderDoc(docSnap.data() as Record<string, unknown>, docSnap.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export function subscribeToPublicStorefront(
@@ -324,6 +389,7 @@ export function subscribeToPublicStorefront(
     collection(db, 'stores'),
     where('storeId', '==', storeId),
     where('isPublic', '==', true),
+    limit(1),
   );
   unsubs.push(
     onSnapshot(
@@ -347,7 +413,11 @@ export function subscribeToPublicStorefront(
     apply: (items: T[]) => void,
   ) => {
     const path = `stores/${storeId}/${subName}`;
-    const q = query(collection(db, 'stores', storeId, subName), where('isPublic', '==', true));
+    const q = query(
+      collection(db, 'stores', storeId, subName),
+      where('isPublic', '==', true),
+      limit(500),
+    );
     unsubs.push(
       onSnapshot(
         q,
@@ -387,15 +457,12 @@ export function subscribeToStoreOrders(
   ownerUid: string,
   onOrders: (orders: Order[]) => void,
 ): Unsubscribe {
-  if (!isFirebaseVerifiedSession()) {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) {
     return () => {};
   }
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const path = `stores/${storeId}/orders`;
-  const baseCol = collection(db, 'stores', storeId, 'orders');
-  const q = isFirebaseBootstrappedAdmin()
-    ? query(baseCol)
-    : query(baseCol, where('storeOwnerUid', '==', ownerUid));
+  const q = buildScopedOrdersQuery(storeId, ownerUid);
 
   return onSnapshot(
     q,
@@ -439,7 +506,11 @@ export async function ensureStoreExistsInFirestore(
       return uid;
     }
     const existingData = snap.data() as { ownerUid?: string };
-    return existingData.ownerUid || uid;
+    const existingOwner = existingData.ownerUid || '';
+    if (existingOwner && existingOwner !== uid && !(await isCurrentUserAdminInFirestore())) {
+      return null;
+    }
+    return existingOwner || uid;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -449,14 +520,15 @@ export async function syncStoreBrandingToFirestore(
   rawStoreId: string,
   branding: StoreBranding,
   isCustomStore: boolean,
-): Promise<void> {
-  if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
+): Promise<boolean> {
+  if (!isFirebaseVerifiedSession() || !auth.currentUser) return false;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const uid = auth.currentUser.uid;
   const storeRef = doc(db, 'stores', storeId);
   const path = `stores/${storeId}`;
 
   try {
+    const isAdmin = await isCurrentUserAdminInFirestore();
     const snap = await getDoc(storeRef);
     if (!snap.exists()) {
       await setDoc(
@@ -471,20 +543,33 @@ export async function syncStoreBrandingToFirestore(
         ),
       );
     } else {
+      const existingOwner = String((snap.data() as { ownerUid?: string }).ownerUid || '');
+      if (existingOwner && existingOwner !== uid && !isAdmin) {
+        return false;
+      }
       await updateDoc(storeRef, buildStoreUpdateFields(branding, isCustomStore, serverTimestamp()));
     }
 
     const cleanDomain = cleanDomainForEnv(branding.customDomain);
     if (cleanDomain && cleanDomain !== '—' && cleanDomain.includes('.')) {
+      const resolvedOwner = snap.exists() ? String(snap.data().ownerUid || uid) : uid;
       const binding = buildDomainBindingPayload(
         cleanDomain,
         storeId,
         branding.storeName,
-        snap.exists() ? String(snap.data().ownerUid || uid) : uid,
+        resolvedOwner,
         serverTimestamp(),
       );
-      await setDoc(doc(db, 'domainBindings', binding.domainKey), binding);
+      const bindingRef = doc(db, 'domainBindings', binding.domainKey);
+      const bindingSnap = await getDoc(bindingRef);
+      const bindingOwner = bindingSnap.exists()
+        ? String((bindingSnap.data() as { ownerUid?: string }).ownerUid || '')
+        : '';
+      if (!bindingSnap.exists() || bindingOwner === uid || isAdmin) {
+        await setDoc(bindingRef, binding);
+      }
     }
+    return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -499,7 +584,8 @@ export async function syncDepartmentToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const deptId = sanitizeDocId(dept.id, 'dept');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'departments', deptId);
   const path = `stores/${storeId}/departments/${deptId}`;
   try {
@@ -520,6 +606,8 @@ export async function syncDepartmentToFirestore(
 export async function deleteDepartmentFromFirestore(rawStoreId: string, rawDeptId: string): Promise<void> {
   if (!isFirebaseVerifiedSession()) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
+  const access = await canCurrentUserWriteStoreInFirestore(storeId);
+  if (!access.canWrite) return;
   const deptId = sanitizeDocId(rawDeptId, 'dept');
   const path = `stores/${storeId}/departments/${deptId}`;
   try {
@@ -538,7 +626,8 @@ export async function syncCategoryToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const catId = sanitizeDocId(category.id, 'cat');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'categories', catId);
   const path = `stores/${storeId}/categories/${catId}`;
   try {
@@ -559,6 +648,8 @@ export async function syncCategoryToFirestore(
 export async function deleteCategoryFromFirestore(rawStoreId: string, rawCatId: string): Promise<void> {
   if (!isFirebaseVerifiedSession()) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
+  const access = await canCurrentUserWriteStoreInFirestore(storeId);
+  if (!access.canWrite) return;
   const catId = sanitizeDocId(rawCatId, 'cat');
   const path = `stores/${storeId}/categories/${catId}`;
   try {
@@ -577,7 +668,8 @@ export async function syncProductToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const prodId = sanitizeDocId(product.id, 'prd');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'products', prodId);
   const path = `stores/${storeId}/products/${prodId}`;
   try {
@@ -598,6 +690,8 @@ export async function syncProductToFirestore(
 export async function deleteProductFromFirestore(rawStoreId: string, rawProductId: string): Promise<void> {
   if (!isFirebaseVerifiedSession()) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
+  const access = await canCurrentUserWriteStoreInFirestore(storeId);
+  if (!access.canWrite) return;
   const prodId = sanitizeDocId(rawProductId, 'prd');
   const path = `stores/${storeId}/products/${prodId}`;
   try {
@@ -616,7 +710,8 @@ export async function syncBannerToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const bannerId = sanitizeDocId(banner.id, 'slide');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'banners', bannerId);
   const path = `stores/${storeId}/banners/${bannerId}`;
   try {
@@ -637,6 +732,8 @@ export async function syncBannerToFirestore(
 export async function deleteBannerFromFirestore(rawStoreId: string, rawBannerId: string): Promise<void> {
   if (!isFirebaseVerifiedSession()) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
+  const access = await canCurrentUserWriteStoreInFirestore(storeId);
+  if (!access.canWrite) return;
   const bannerId = sanitizeDocId(rawBannerId, 'slide');
   const path = `stores/${storeId}/banners/${bannerId}`;
   try {
@@ -655,7 +752,8 @@ export async function syncCouponToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const couponId = sanitizeDocId(coupon.id, 'cup');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'coupons', couponId);
   const path = `stores/${storeId}/coupons/${couponId}`;
   try {
@@ -682,7 +780,8 @@ export async function syncShippingMethodToFirestore(
   if (!isFirebaseVerifiedSession() || !auth.currentUser) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
   const methodId = sanitizeDocId(method.id, 'ship');
-  const ownerUid = (await ensureStoreExistsInFirestore(storeId, branding, isCustomStore)) || auth.currentUser.uid;
+  const ownerUid = await ensureStoreExistsInFirestore(storeId, branding, isCustomStore);
+  if (!ownerUid) return;
   const ref = doc(db, 'stores', storeId, 'shippingMethods', methodId);
   const path = `stores/${storeId}/shippingMethods/${methodId}`;
   try {
@@ -709,6 +808,8 @@ export async function syncShippingMethodToFirestore(
 export async function deleteShippingMethodFromFirestore(rawStoreId: string, rawMethodId: string): Promise<void> {
   if (!isFirebaseVerifiedSession()) return;
   const storeId = sanitizeDocId(rawStoreId, 'store');
+  const access = await canCurrentUserWriteStoreInFirestore(storeId);
+  if (!access.canWrite) return;
   const methodId = sanitizeDocId(rawMethodId, 'ship');
   const path = `stores/${storeId}/shippingMethods/${methodId}`;
   try {
@@ -773,6 +874,7 @@ export async function syncTenantToFirestore(tenant: Tenant, storeId: string): Pr
   const ref = doc(db, 'tenants', tenantId);
   const path = `tenants/${tenantId}`;
   try {
+    const isAdmin = await isCurrentUserAdminInFirestore();
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(
@@ -780,19 +882,40 @@ export async function syncTenantToFirestore(tenant: Tenant, storeId: string): Pr
         buildTenantCreatePayload(tenant, uid, serverTimestamp(), serverTimestamp()),
       );
     } else {
-      await updateDoc(ref, buildTenantUpdateFields(tenant, serverTimestamp()));
+      const existingOwner = String((snap.data() as { ownerUid?: string }).ownerUid || '');
+      if (existingOwner && existingOwner !== uid && !isAdmin) {
+        return;
+      }
+      if (isAdmin) {
+        await updateDoc(ref, buildTenantUpdateFields(tenant, serverTimestamp()));
+      } else {
+        const fields = buildTenantUpdateFields(tenant, serverTimestamp());
+        await updateDoc(ref, {
+          customDomain: fields.customDomain,
+          customDomainStatus: fields.customDomainStatus,
+          updatedAt: fields.updatedAt,
+        });
+      }
     }
 
     const cleanDomain = cleanDomainForEnv(tenant.customDomain);
     if (cleanDomain && cleanDomain !== '—' && cleanDomain.includes('.')) {
+      const resolvedOwner = snap.exists() ? String(snap.data().ownerUid || uid) : uid;
       const binding = buildDomainBindingPayload(
         cleanDomain,
         storeId,
         tenant.name,
-        snap.exists() ? String(snap.data().ownerUid || uid) : uid,
+        resolvedOwner,
         serverTimestamp(),
       );
-      await setDoc(doc(db, 'domainBindings', binding.domainKey), binding);
+      const bindingRef = doc(db, 'domainBindings', binding.domainKey);
+      const bindingSnap = await getDoc(bindingRef);
+      const bindingOwner = bindingSnap.exists()
+        ? String((bindingSnap.data() as { ownerUid?: string }).ownerUid || '')
+        : '';
+      if (!bindingSnap.exists() || bindingOwner === uid || isAdmin) {
+        await setDoc(bindingRef, binding);
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -803,7 +926,7 @@ export async function deleteTenantFromFirestore(
   rawTenantId: string,
   customDomain?: string,
 ): Promise<void> {
-  if (!isFirebaseVerifiedSession()) return;
+  if (!(await isCurrentUserAdminInFirestore())) return;
   const tenantId = sanitizeDocId(rawTenantId, 'ten');
   const path = `tenants/${tenantId}`;
   try {
@@ -828,9 +951,9 @@ export async function cleanupStoreByKeywordInFirestore(keyword: string): Promise
 
   try {
     const [tenantsSnap, storesSnap, bindingsSnap] = await Promise.all([
-      getDocs(collection(db, 'tenants')),
-      getDocs(collection(db, 'stores')),
-      getDocs(collection(db, 'domainBindings')),
+      getDocs(query(collection(db, 'tenants'), limit(200))),
+      getDocs(query(collection(db, 'stores'), limit(200))),
+      getDocs(query(collection(db, 'domainBindings'), limit(200))),
     ]);
 
     const deletions: Promise<void>[] = [];
@@ -918,7 +1041,7 @@ export async function fetchAllTenantsForAdminFromFirestore(): Promise<Tenant[] |
   if (!isFirebaseBootstrappedAdmin()) return null;
   const path = 'tenants';
   try {
-    const snap = await getDocs(collection(db, 'tenants'));
+    const snap = await getDocs(query(collection(db, 'tenants'), limit(200)));
     if (snap.empty) return null;
     return snap.docs.map((docSnap) => {
       const d = docSnap.data() as Record<string, unknown>;

@@ -28,6 +28,8 @@ export function SuperAdminPortal() {
     plans,
     addPlan,
     updatePlan,
+    storeCustomers,
+    storeOrdersByKey,
     showToast,
   } = useAppState();
 
@@ -110,6 +112,35 @@ export function SuperAdminPortal() {
 
   const activeCount = tenants.filter((t) => t.status === 'ACTIVE').length;
   const suspendedCount = tenants.filter((t) => t.status === 'SUSPENDED').length;
+
+  const toTenantSlugKey = (name: string) =>
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(0, 28) || 'newstore';
+
+  const getTenantOrderCount = (tenant: Tenant) =>
+    storeOrdersByKey[toTenantSlugKey(tenant.name)]?.length ?? 0;
+
+  const totalLiveOrders = useMemo(
+    () =>
+      tenants.reduce((sum, t) => sum + (storeOrdersByKey[toTenantSlugKey(t.name)]?.length ?? 0), 0),
+    [tenants, storeOrdersByKey],
+  );
+
+  const liveMonthlyRevenue = useMemo(
+    () =>
+      tenants
+        .filter((t) => t.status === 'ACTIVE')
+        .reduce((sum, t) => {
+          const matchedPlan = plans.find(
+            (p) => p.name.toLowerCase() === t.plan.toLowerCase(),
+          );
+          return sum + (matchedPlan?.monthlyPrice ?? 0);
+        }, 0),
+    [tenants, plans],
+  );
 
   const openAddTenant = () => {
     setEditingTenant(null);
@@ -215,7 +246,7 @@ export function SuperAdminPortal() {
         customDomain: resolvedCustomDomain,
         customDomainStatus: resolvedDomainStatus,
         plan: tenPlan,
-        ordersLabel: '0 / 0',
+        ordersLabel: '0 orders',
         status: 'ACTIVE',
       });
       if (openStoreAfterCreate) {
@@ -360,10 +391,10 @@ export function SuperAdminPortal() {
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                {24 + activeCount}
+                {activeCount}
               </p>
               <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                {suspendedCount + 1} suspended
+                {suspendedCount} suspended
               </span>
             </div>
           </article>
@@ -382,16 +413,18 @@ export function SuperAdminPortal() {
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                $4,850
+                ${liveMonthlyRevenue.toLocaleString()}
               </p>
-              <span className="font-label text-label-md text-success tabular-nums">+14.2%</span>
+              <span className="font-label text-label-md text-success tabular-nums">
+                {activeCount} active {activeCount === 1 ? 'plan' : 'plans'}
+              </span>
             </div>
           </article>
 
           <article className="h-full bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
             <header className="flex items-center justify-between gap-gutter-sm">
               <h2 className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                WhatsApp Orders (30d)
+                Storefront Orders
               </h2>
               <span
                 className="material-symbols-outlined text-light-primary dark:text-dark-primary text-title-lg"
@@ -402,9 +435,11 @@ export function SuperAdminPortal() {
             </header>
             <div className="flex items-center justify-between gap-gutter-sm">
               <p className="font-headline text-headline-lg tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                18,492
+                {totalLiveOrders.toLocaleString()}
               </p>
-              <span className="font-label text-label-md text-success tabular-nums">+9.8%</span>
+              <span className="font-label text-label-md text-success tabular-nums">
+                {storeCustomers.length} {storeCustomers.length === 1 ? 'customer' : 'customers'}
+              </span>
             </div>
           </article>
 
@@ -425,7 +460,7 @@ export function SuperAdminPortal() {
                 {plans.length}
               </p>
               <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Starter, Pro, Ent.
+                {plans.map((p) => p.name).join(', ')}
               </span>
             </div>
           </article>
@@ -592,7 +627,10 @@ export function SuperAdminPortal() {
                         </td>
                         <td className="px-gutter-md py-gutter-md">
                           <span className="font-body text-body-md tabular-nums text-light-on-surface dark:text-dark-on-surface">
-                            {tenant.ordersLabel}
+                            {(() => {
+                              const count = getTenantOrderCount(tenant);
+                              return `${count} ${count === 1 ? 'order' : 'orders'}`;
+                            })()}
                           </span>
                         </td>
                         <td className="px-gutter-md py-gutter-md">
@@ -731,7 +769,14 @@ export function SuperAdminPortal() {
                     Built-In AI Writer: {plan.aiWriterTier}
                   </p>
                   <p className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                    {plan.activeStores} active stores
+                    {(() => {
+                      const count = tenants.filter(
+                        (t) =>
+                          t.status === 'ACTIVE' &&
+                          t.plan.toLowerCase() === plan.name.toLowerCase(),
+                      ).length;
+                      return `${count} active ${count === 1 ? 'store' : 'stores'}`;
+                    })()}
                   </p>
                 </div>
 
@@ -783,7 +828,7 @@ export function SuperAdminPortal() {
                   type="text"
                   value={tenName}
                   onChange={(e) => setTenName(e.target.value)}
-                  placeholder="Cedar Fresh Market"
+                  placeholder="Your Store Name"
                   className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                 />
               </label>
@@ -795,7 +840,7 @@ export function SuperAdminPortal() {
                   type="text"
                   value={tenSubdomain}
                   onChange={(e) => setTenSubdomain(e.target.value)}
-                  placeholder="cedarfresh.grocerflow.app"
+                  placeholder="yourstore.grocerflow.app"
                   className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
                 />
               </label>
@@ -814,7 +859,7 @@ export function SuperAdminPortal() {
                       );
                       setTenantDomainNote(null);
                     }}
-                    placeholder="shop.cedarfresh.com"
+                    placeholder="shop.yourstore.com"
                     className="flex-1 min-w-0 px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
                   />
                   <button

@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppState } from '../context/AppStateContext';
 import { BANNER_PRODUCE_URL } from '../data/initialData';
 import type { CatalogCategory, CatalogDepartment, Product } from '../types';
+import { formatCatalogPriceInput } from '../utils/catalogCrud';
 import { ResilientImage } from './ResilientImage';
 
 export interface CategoryManagerProps {
@@ -55,6 +56,7 @@ export function CategoryManager({
     updateProduct,
     updateProductPricingAvailability,
     deleteProduct,
+    branding,
     showToast,
   } = useAppState();
 
@@ -142,6 +144,9 @@ export function CategoryManager({
   const [productDrafts, setProductDrafts] = useState<
     Record<string, { basePrice: string; oldPrice: string; stock: number; imageUrl: string }>
   >({});
+  const productDraftsRef = useRef(productDrafts);
+  productDraftsRef.current = productDrafts;
+  const lastAutoSavedAtRef = useRef<Record<string, number>>({});
   const [pendingDeleteProdId, setPendingDeleteProdId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -530,14 +535,20 @@ export function CategoryManager({
       .map((v) => v.trim())
       .filter(Boolean);
 
+    const currencyCode = branding.currencyCode || 'QAR';
+    const cleanQuickPrice =
+      formatCatalogPriceInput(quickProdPrice, currencyCode) || `${currencyCode} 19.00`;
+    const cleanQuickOldPrice =
+      formatCatalogPriceInput(quickProdOldPrice, currencyCode) || undefined;
+
     addProduct({
       name: quickProdName.trim(),
       sku,
       category: targetCategory,
       subcategory: targetSub,
       variants: variants.length > 0 ? variants : ['Standard'],
-      basePrice: quickProdPrice.trim() || 'QAR 19.00',
-      oldPrice: quickProdOldPrice.trim() || undefined,
+      basePrice: cleanQuickPrice,
+      oldPrice: cleanQuickOldPrice,
       stock: Number(quickProdStock) >= 0 ? Number(quickProdStock) : 25,
       available: (Number(quickProdStock) >= 0 ? Number(quickProdStock) : 25) > 0,
       description: `Fresh ${quickProdName.trim()} listed under ${targetCategory} › ${targetSub}.`,
@@ -575,49 +586,133 @@ export function CategoryManager({
     field: 'basePrice' | 'oldPrice' | 'stock' | 'imageUrl',
     value: string | number,
   ) => {
-    const current = getProductDraft(product);
+    const current = productDraftsRef.current[product.id] ?? getProductDraft(product);
+    const nextDraft = {
+      ...current,
+      [field]: value,
+    };
+    productDraftsRef.current = {
+      ...productDraftsRef.current,
+      [product.id]: nextDraft,
+    };
     setProductDrafts((prev) => ({
       ...prev,
-      [product.id]: {
-        ...current,
-        [field]: value,
-      },
+      [product.id]: nextDraft,
     }));
   };
 
-  const handleSaveProductChanges = (product: Product) => {
-    const draft = getProductDraft(product);
-    const cleanPrice = draft.basePrice.trim() || product.basePrice;
-    const cleanOldPrice = draft.oldPrice.trim() || undefined;
+  const commitProductDraft = (
+    product: Product,
+    options: { showSavedToast?: boolean; isAutoBlur?: boolean } = {},
+  ): Product => {
+    const draft = productDraftsRef.current[product.id];
+    if (!draft) {
+      return product;
+    }
+
+    const currencyCode = branding.currencyCode || 'QAR';
+    const cleanPrice = formatCatalogPriceInput(draft.basePrice, currencyCode) || product.basePrice;
+    const cleanOldPrice = formatCatalogPriceInput(draft.oldPrice, currencyCode) || undefined;
     const nextStock = Number.isFinite(Number(draft.stock)) ? Math.max(0, Number(draft.stock)) : 0;
     const cleanImage = draft.imageUrl.trim() || product.imageUrl || BANNER_PRODUCE_URL;
 
-    updateProduct({
+    const updatedProduct: Product = {
       ...product,
       basePrice: cleanPrice,
       oldPrice: cleanOldPrice,
       stock: nextStock,
       available: nextStock > 0 ? product.available !== false : false,
       imageUrl: cleanImage,
-    });
+    };
+
+    const hasChanged =
+      updatedProduct.basePrice !== product.basePrice ||
+      (updatedProduct.oldPrice || '') !== (product.oldPrice || '') ||
+      updatedProduct.stock !== product.stock ||
+      (updatedProduct.imageUrl || '') !== (product.imageUrl || '');
+
+    const nextDrafts = { ...productDraftsRef.current };
+    delete nextDrafts[product.id];
+    productDraftsRef.current = nextDrafts;
     setProductDrafts((prev) => {
       if (!prev[product.id]) return prev;
       const copy = { ...prev };
       delete copy[product.id];
       return copy;
     });
+
+    if (hasChanged) {
+      updateProduct(updatedProduct);
+      if (options.isAutoBlur) {
+        lastAutoSavedAtRef.current[product.id] = Date.now();
+      }
+      if (options.showSavedToast !== false) {
+        showToast(`Saved price, stock & image for "${product.name}"`);
+      }
+    } else if (!options.isAutoBlur && options.showSavedToast !== false) {
+      showToast(`Saved price, stock & image for "${product.name}"`);
+    }
+
+    return updatedProduct;
+  };
+
+  const handleAutoCommitOnBlur = (product: Product) => {
+    if (!productDraftsRef.current[product.id]) return;
+    commitProductDraft(product, { showSavedToast: true, isAutoBlur: true });
+  };
+
+  const handleSaveProductChanges = (product: Product) => {
+    if (productDraftsRef.current[product.id]) {
+      commitProductDraft(product, { showSavedToast: true });
+      return;
+    }
+    const lastBlurAt = lastAutoSavedAtRef.current[product.id] || 0;
+    if (Date.now() - lastBlurAt < 450) {
+      return;
+    }
     showToast(`Saved price, stock & image for "${product.name}"`);
+  };
+
+  const dirtyProductsList = useMemo(
+    () => products.filter((p) => isProductDraftDirty(p)),
+    [products, productDrafts],
+  );
+
+  const handleSaveAllDirtyDrafts = () => {
+    let savedCount = 0;
+    dirtyProductsList.forEach((prod) => {
+      commitProductDraft(prod, { showSavedToast: false });
+      savedCount += 1;
+    });
+    if (savedCount > 0) {
+      showToast(
+        `Saved price & catalog updates for ${savedCount} product${savedCount === 1 ? '' : 's'}`,
+      );
+    }
+  };
+
+  const handleEditProductWithDraft = (product: Product) => {
+    if (!onEditProduct) return;
+    const latest = productDraftsRef.current[product.id]
+      ? commitProductDraft(product, { showSavedToast: false })
+      : product;
+    onEditProduct(latest);
   };
 
   const handleUploadProductImage = (product: Product, file: File) => {
     readImageAsDataUrl(file, (dataUrl) => {
-      const currentDraft = getProductDraft(product);
+      const currentDraft = productDraftsRef.current[product.id] ?? getProductDraft(product);
+      const nextDraft = {
+        ...currentDraft,
+        imageUrl: dataUrl,
+      };
+      productDraftsRef.current = {
+        ...productDraftsRef.current,
+        [product.id]: nextDraft,
+      };
       setProductDrafts((prev) => ({
         ...prev,
-        [product.id]: {
-          ...currentDraft,
-          imageUrl: dataUrl,
-        },
+        [product.id]: nextDraft,
       }));
       updateProduct({ ...product, imageUrl: dataUrl });
       showToast(`Updated image for "${product.name}"`);
@@ -1707,6 +1802,19 @@ export function CategoryManager({
                   </button>
                 </div>
 
+                {dirtyProductsList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSaveAllDirtyDrafts}
+                    className="inline-flex items-center gap-1 px-gutter-sm py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-md hover:opacity-90 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      save
+                    </span>
+                    <span>Save All Changes ({dirtyProductsList.length})</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={openQuickAddForm}
@@ -2068,6 +2176,7 @@ export function CategoryManager({
                             onChange={(e) =>
                               handleProductDraftChange(product, 'basePrice', e.target.value)
                             }
+                            onBlur={() => handleAutoCommitOnBlur(product)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -2090,6 +2199,7 @@ export function CategoryManager({
                             onChange={(e) =>
                               handleProductDraftChange(product, 'oldPrice', e.target.value)
                             }
+                            onBlur={() => handleAutoCommitOnBlur(product)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -2112,6 +2222,7 @@ export function CategoryManager({
                             onChange={(e) =>
                               handleProductDraftChange(product, 'stock', Number(e.target.value))
                             }
+                            onBlur={() => handleAutoCommitOnBlur(product)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -2133,6 +2244,7 @@ export function CategoryManager({
                           onChange={(e) =>
                             handleProductDraftChange(product, 'imageUrl', e.target.value)
                           }
+                          onBlur={() => handleAutoCommitOnBlur(product)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
@@ -2167,7 +2279,7 @@ export function CategoryManager({
                           {onEditProduct && (
                             <button
                               type="button"
-                              onClick={() => onEditProduct(product)}
+                              onClick={() => handleEditProductWithDraft(product)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container cursor-pointer"
                             >
                               <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
@@ -2326,6 +2438,7 @@ export function CategoryManager({
                               onChange={(e) =>
                                 handleProductDraftChange(product, 'basePrice', e.target.value)
                               }
+                              onBlur={() => handleAutoCommitOnBlur(product)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -2344,6 +2457,7 @@ export function CategoryManager({
                               onChange={(e) =>
                                 handleProductDraftChange(product, 'oldPrice', e.target.value)
                               }
+                              onBlur={() => handleAutoCommitOnBlur(product)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -2362,6 +2476,7 @@ export function CategoryManager({
                               onChange={(e) =>
                                 handleProductDraftChange(product, 'stock', Number(e.target.value))
                               }
+                              onBlur={() => handleAutoCommitOnBlur(product)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -2405,7 +2520,7 @@ export function CategoryManager({
                                 <button
                                   type="button"
                                   title={`Change ${product.name}`}
-                                  onClick={() => onEditProduct(product)}
+                                  onClick={() => handleEditProductWithDraft(product)}
                                   className="p-1 rounded border border-light-outline-variant text-light-on-surface hover:bg-light-surface-container cursor-pointer"
                                 >
                                   <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
