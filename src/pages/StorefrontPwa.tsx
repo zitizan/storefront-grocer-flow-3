@@ -80,6 +80,7 @@ export function StorefrontPwa() {
   const [activeStoryId, setActiveStoryId] = useState<string>('all');
   const [activeStorySubIdx, setActiveStorySubIdx] = useState<number>(0);
   const [activeSlide, setActiveSlide] = useState<number>(0);
+  const [isBannerHovered, setIsBannerHovered] = useState<boolean>(false);
 
   // Subcategory Drawer state
   const [drawerCategory, setDrawerCategory] = useState<string | null>(null);
@@ -185,14 +186,86 @@ export function StorefrontPwa() {
     useRef<HTMLInputElement | null>(null),
   ];
 
-  // Horizontal scroll refs for all department category shelves
+  // Horizontal scroll refs & marquee track refs for all department category shelves
   const departmentScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const departmentTrackRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const marqueeTouchRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+
+  const nudgeMarqueeTrack = (
+    track: HTMLDivElement | null,
+    shiftPx: number,
+    animate = true,
+  ): boolean => {
+    if (!track || typeof track.getAnimations !== 'function') return false;
+    const anim = track.getAnimations()[0];
+    if (!anim) return false;
+    const halfWidth = track.scrollWidth / 2 || 1200;
+    const timing = anim.effect?.getComputedTiming?.();
+    const durationMs =
+      typeof timing?.duration === 'number' && timing.duration > 0 ? timing.duration : 34000;
+    const isLtr = track.classList.contains('gf-marquee-ltr');
+    const rawDeltaMs = (shiftPx / halfWidth) * durationMs;
+    const deltaMs = isLtr ? -rawDeltaMs : rawDeltaMs;
+
+    if (!animate) {
+      const cur = Number(anim.currentTime || 0);
+      anim.currentTime = (((cur + deltaMs) % durationMs) + durationMs) % durationMs;
+      return true;
+    }
+
+    const start = performance.now();
+    const animDuration = 240;
+    let applied = 0;
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - start) / animDuration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextApplied = deltaMs * eased;
+      const stepDelta = nextApplied - applied;
+      applied = nextApplied;
+      const cur = Number(anim.currentTime || 0);
+      anim.currentTime = (((cur + stepDelta) % durationMs) + durationMs) % durationMs;
+      if (progress < 1) {
+        window.requestAnimationFrame(step);
+      }
+    };
+    window.requestAnimationFrame(step);
+    return true;
+  };
+
+  const handleMarqueeTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    marqueeTouchRef.current = { x: t.clientX, y: t.clientY, active: true };
+  };
+
+  const handleMarqueeTouchMove = (
+    e: React.TouchEvent<HTMLDivElement>,
+    track: HTMLDivElement | null,
+  ) => {
+    if (!marqueeTouchRef.current.active || !track) return;
+    const t = e.touches[0];
+    if (!t) return;
+    const dx = t.clientX - marqueeTouchRef.current.x;
+    const dy = t.clientY - marqueeTouchRef.current.y;
+    if (Math.abs(dx) > Math.abs(dy) + 3) {
+      marqueeTouchRef.current.x = t.clientX;
+      marqueeTouchRef.current.y = t.clientY;
+      nudgeMarqueeTrack(track, -dx, false);
+    }
+  };
 
   const scrollDepartmentShelf = (title: string, direction: 'left' | 'right') => {
+    const shiftPx = direction === 'left' ? -240 : 240;
+    if (nudgeMarqueeTrack(departmentTrackRefs.current[title] || null, shiftPx, true)) {
+      return;
+    }
     const container = departmentScrollRefs.current[title];
     if (!container) return;
-    const scrollAmount = direction === 'left' ? -230 : 230;
-    container.scrollBy({ left: scrollAmount, behavior: 'smooth' });
+    container.scrollBy({ left: shiftPx, behavior: 'smooth' });
   };
 
   // Customer-added delivery addresses (empty until customer adds an address)
@@ -513,14 +586,17 @@ export function StorefrontPwa() {
       }));
   }, [isCustomStore, banners, branding.storeName]);
 
-  // Auto-advance promotional carousel every 5.5s when on shop screen
+  const safeActiveSlide =
+    activeBannerSlides.length > 0 ? activeSlide % activeBannerSlides.length : 0;
+
+  // Auto-advance promotional carousel every 4s when on shop screen
   useEffect(() => {
-    if (screen !== 'shop' || activeBannerSlides.length <= 1) return;
+    if (screen !== 'shop' || activeBannerSlides.length <= 1 || isBannerHovered) return;
     const timer = window.setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % activeBannerSlides.length);
-    }, 5500);
+    }, 4000);
     return () => window.clearInterval(timer);
-  }, [screen, activeBannerSlides.length]);
+  }, [screen, activeBannerSlides.length, isBannerHovered]);
 
   const activeCategories = useMemo(() => {
     if (!isCustomStore && (!merchantCategories || merchantCategories.length === 0)) {
@@ -1177,66 +1253,102 @@ export function StorefrontPwa() {
 
             <main className="px-4 sm:px-6 lg:px-8 pt-3 space-y-6">
               {/* Story-Ring Quick Category Strip */}
-              {(!isCustomStore || activeCategories.length > 0) && (
-                <section aria-label="Quick Story Categories" className="-mx-4 sm:mx-0">
-                  <div className="gf-scroll-strip flex items-start gap-3.5 sm:gap-5 overflow-x-auto no-scrollbar px-4 sm:px-0 scroll-px-4 sm:scroll-px-0 py-1.5">
-                    {(isCustomStore
-                      ? [
-                          { id: 'all', label: 'All Items', icon: 'grid_view', img: '' },
-                          ...activeCategories.slice(0, 12).map((c) => ({
-                            id: c.name,
-                            label: c.name,
-                            icon: 'category',
-                            img: c.img,
-                          })),
-                        ]
-                      : STORE_STORIES
-                    ).map((st) => {
-                      const isActive = activeStoryId === st.id;
-                      return (
-                        <button
-                          key={st.id}
-                          type="button"
-                          onClick={() => {
-                            setActiveStoryId((prev) => (prev === st.id ? 'all' : st.id));
-                            setActiveStorySubIdx(0);
-                          }}
-                          className="w-[84px] sm:w-[96px] flex flex-col items-center gap-2 shrink-0 group focus:outline-none cursor-pointer"
-                        >
-                          <div
-                            className={`w-[84px] h-[84px] sm:w-[96px] sm:h-[96px] p-[3px] rounded-full transition-all duration-200 group-active:scale-95 ${
-                              isActive
-                                ? 'bg-gradient-to-tr from-[#006E0E] via-[#1CC029] to-[#A5F396] shadow-md ring-2 ring-[#1CC029]/40'
-                                : 'bg-gradient-to-tr from-[#006E0E] via-[#1CC029] to-[#A5F396]'
-                            }`}
-                          >
-                            <div className="w-full h-full rounded-full bg-light-surface dark:bg-dark-surface p-[3px] flex items-center justify-center overflow-hidden">
-                              {st.img ? (
-                                <ResilientImage
-                                  src={st.img}
-                                  alt={st.label}
-                                  className="w-full h-full object-cover rounded-full group-hover:scale-110 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full rounded-full bg-light-primary-container/60 dark:bg-dark-primary-container/50 flex items-center justify-center text-light-primary dark:text-dark-primary">
-                                  <Icon name={st.icon || 'grid_view'} className="text-[31px]" />
-                                </div>
-                              )}
+              {(!isCustomStore || activeCategories.length > 0) && (() => {
+                const storyItems = isCustomStore
+                  ? [
+                      { id: 'all', label: 'All Items', icon: 'grid_view', img: '' },
+                      ...activeCategories.slice(0, 12).map((c) => ({
+                        id: c.name,
+                        label: c.name,
+                        icon: 'category',
+                        img: c.img,
+                      })),
+                    ]
+                  : STORE_STORIES;
+                const animateStories = storyItems.length >= 4;
+
+                const renderStoryButton = (
+                  st: (typeof storyItems)[number],
+                  isDuplicate: boolean,
+                ) => {
+                  const isActive = activeStoryId === st.id;
+                  return (
+                    <button
+                      key={isDuplicate ? `${st.id}-dup` : st.id}
+                      type="button"
+                      tabIndex={isDuplicate ? -1 : undefined}
+                      onClick={() => {
+                        setActiveStoryId((prev) => (prev === st.id ? 'all' : st.id));
+                        setActiveStorySubIdx(0);
+                      }}
+                      className="w-[84px] sm:w-[96px] flex flex-col items-center gap-2 shrink-0 group focus:outline-none cursor-pointer"
+                    >
+                      <div
+                        className={`w-[84px] h-[84px] sm:w-[96px] sm:h-[96px] p-[3px] rounded-full transition-all duration-200 group-active:scale-95 ${
+                          isActive
+                            ? 'bg-gradient-to-tr from-[#006E0E] via-[#1CC029] to-[#A5F396] shadow-md ring-2 ring-[#1CC029]/40'
+                            : 'bg-gradient-to-tr from-[#006E0E] via-[#1CC029] to-[#A5F396]'
+                        }`}
+                      >
+                        <div className="w-full h-full rounded-full bg-light-surface dark:bg-dark-surface p-[3px] flex items-center justify-center overflow-hidden">
+                          {st.img ? (
+                            <ResilientImage
+                              src={st.img}
+                              alt={st.label}
+                              className="w-full h-full object-cover rounded-full group-hover:scale-110 transition-transform duration-300"
+                            />
+                          ) : (
+                            <div className="w-full h-full rounded-full bg-light-primary-container/60 dark:bg-dark-primary-container/50 flex items-center justify-center text-light-primary dark:text-dark-primary">
+                              <Icon name={st.icon || 'grid_view'} className="text-[31px]" />
                             </div>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[12px] sm:text-[13px] leading-snug tracking-tight w-full text-center break-words whitespace-normal line-clamp-2 ${
+                          isActive
+                            ? 'font-bold text-light-primary dark:text-dark-primary'
+                            : 'font-medium text-light-on-surface dark:text-dark-on-surface'
+                        }`}
+                      >
+                        {st.label}
+                      </span>
+                    </button>
+                  );
+                };
+
+                return (
+                  <section aria-label="Quick Story Categories" className="-mx-4 sm:mx-0">
+                    {animateStories ? (
+                      <div
+                        className="gf-scroll-strip overflow-hidden py-1.5"
+                        onTouchStart={handleMarqueeTouchStart}
+                        onTouchMove={(e) =>
+                          handleMarqueeTouchMove(e, departmentTrackRefs.current.__stories__ || null)
+                        }
+                      >
+                        <div
+                          ref={(el) => {
+                            departmentTrackRefs.current.__stories__ = el;
+                          }}
+                          className="gf-marquee-track gf-marquee-rtl"
+                        >
+                          <div className="flex items-start gap-3.5 sm:gap-5 pr-3.5 sm:pr-5">
+                            {storyItems.map((st) => renderStoryButton(st, false))}
                           </div>
-                          <span
-                            className={`text-[12px] sm:text-[13px] leading-snug tracking-tight w-full text-center break-words whitespace-normal line-clamp-2 ${
-                              isActive
-                                ? 'font-bold text-light-primary dark:text-dark-primary'
-                                : 'font-medium text-light-on-surface dark:text-dark-on-surface'
-                            }`}
+                          <div
+                            aria-hidden="true"
+                            className="flex items-start gap-3.5 sm:gap-5 pr-3.5 sm:pr-5"
                           >
-                            {st.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                            {storyItems.map((st) => renderStoryButton(st, true))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="gf-scroll-strip flex items-start gap-3.5 sm:gap-5 overflow-x-auto no-scrollbar px-4 sm:px-0 scroll-px-4 sm:scroll-px-0 py-1.5">
+                        {storyItems.map((st) => renderStoryButton(st, false))}
+                      </div>
+                    )}
 
                   {/* Inline Subcategory Pill Strip */}
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-2.5 pb-0.5">
@@ -1272,53 +1384,61 @@ export function StorefrontPwa() {
                     })}
                   </div>
                 </section>
-              )}
+                );
+              })()}
 
               {/* Promotional Carousel Banner */}
               {activeBannerSlides.length > 0 && (
                 <section
                   aria-label="Promotional Offers"
+                  onMouseEnter={() => setIsBannerHovered(true)}
+                  onMouseLeave={() => setIsBannerHovered(false)}
                   className="relative rounded-2xl overflow-hidden shadow-xs border border-light-outline-variant/30 dark:border-dark-outline-variant/30 select-none"
                 >
                   <div className="relative h-36 sm:h-48 lg:h-56 w-full overflow-hidden">
-                    {activeBannerSlides.map((slide, idx) => (
-                      <div
-                        key={slide.id}
-                        onClick={() => {
-                          if (slide.promoCode) {
-                            setPromoCodeInput(slide.promoCode);
-                            setAppliedDiscountRate(0.15);
-                            showToast(`Promo code ${slide.promoCode} applied (15% OFF)`);
-                          } else if (slide.categoryTarget) {
-                            openAisleDrawer(slide.categoryTarget);
-                          }
-                        }}
-                        className={`absolute inset-0 transition-opacity duration-500 cursor-pointer ${
-                          idx === activeSlide ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
-                        }`}
-                      >
-                        <ResilientImage
-                          src={slide.img}
-                          alt={slide.title}
-                          className="w-full h-full object-cover"
-                        />
+                    <div
+                      className="flex h-full w-full transition-transform duration-500 ease-out"
+                      style={{ transform: `translateX(-${safeActiveSlide * 100}%)` }}
+                    >
+                      {activeBannerSlides.map((slide, idx) => (
                         <div
-                          className={`absolute inset-0 bg-gradient-to-r ${slide.gradientClass} flex flex-col justify-center px-11 sm:px-14 py-3`}
+                          key={slide.id}
+                          onClick={() => {
+                            if (slide.promoCode) {
+                              setPromoCodeInput(slide.promoCode);
+                              setAppliedDiscountRate(0.15);
+                              showToast(`Promo code ${slide.promoCode} applied (15% OFF)`);
+                            } else if (slide.categoryTarget) {
+                              openAisleDrawer(slide.categoryTarget);
+                            }
+                          }}
+                          className="relative w-full h-full shrink-0 overflow-hidden cursor-pointer"
                         >
-                          <span
-                            className={`inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-xs text-[11px] sm:text-[12px] font-mono font-semibold ${slide.tagClass} mb-1.5`}
+                          <ResilientImage
+                            src={slide.img}
+                            alt={slide.title}
+                            className={`w-full h-full object-cover ${
+                              idx === safeActiveSlide ? 'hero-ken-burns' : ''
+                            }`}
+                          />
+                          <div
+                            className={`absolute inset-0 bg-gradient-to-r ${slide.gradientClass} flex flex-col justify-center px-11 sm:px-14 py-3`}
                           >
-                            {slide.tag}
-                          </span>
-                          <h2 className="font-headline font-bold text-white text-[19px] sm:text-[25px] lg:text-[29px] leading-snug max-w-[260px] sm:max-w-[420px]">
-                            {slide.title}
-                          </h2>
-                          <p className="text-white/85 text-[13px] sm:text-[15px] mt-0.5">
-                            {slide.subtitle}
-                          </p>
+                            <span
+                              className={`inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-xs text-[11px] sm:text-[12px] font-mono font-semibold ${slide.tagClass} mb-1.5`}
+                            >
+                              {slide.tag}
+                            </span>
+                            <h2 className="font-headline font-bold text-white text-[19px] sm:text-[25px] lg:text-[29px] leading-snug max-w-[260px] sm:max-w-[420px]">
+                              {slide.title}
+                            </h2>
+                            <p className="text-white/85 text-[13px] sm:text-[15px] mt-0.5">
+                              {slide.subtitle}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
 
                   {activeBannerSlides.length > 1 && (
@@ -1357,91 +1477,144 @@ export function StorefrontPwa() {
                             onClick={() => setActiveSlide(idx)}
                             aria-label={`Slide ${idx + 1}`}
                             className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                              idx === activeSlide ? 'w-4 bg-white' : 'w-1.5 bg-white/45'
+                              idx === safeActiveSlide ? 'w-4 bg-white' : 'w-1.5 bg-white/45'
                             }`}
                           />
                         ))}
                       </div>
+
+                      {/* Animated Slide Progress Bar */}
+                      {!isBannerHovered && (
+                        <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20 z-20 pointer-events-none">
+                          <div
+                            key={safeActiveSlide}
+                            className="h-full w-full bg-[#4CE349] slide-progress-fill"
+                          />
+                        </div>
+                      )}
                     </>
                   )}
                 </section>
               )}
 
-              {/* Snoonu-Style Scrollable Department Shelves (26 Aisles) */}
+              {/* Snoonu-Style Alternating Marquee & Scrollable Department Shelves (26 Aisles) */}
               <section aria-label="Browse by Department" className="space-y-4">
-                {visibleDepartments.map((dept) => (
-                  <div key={dept.title} className="space-y-2.5">
-                    <div className="flex flex-wrap items-end justify-between px-0.5 gap-2">
-                      <div className="min-w-0 flex-1">
-                        <h3 className="font-headline font-bold text-[16px] text-light-on-surface dark:text-dark-on-surface leading-tight break-words">
-                          {dept.title}
-                        </h3>
-                        <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
-                          {dept.subtitle}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container">
-                          {dept.badge}
+                {visibleDepartments.map((dept, deptIdx) => {
+                  const deptCategories = dept.items
+                    .map((catName) => activeCategories.find((c) => c.name === catName))
+                    .filter((c): c is NonNullable<typeof c> => Boolean(c));
+                  const animateDept = deptCategories.length >= 4;
+                  const marqueeDirClass =
+                    deptIdx % 2 === 0 ? 'gf-marquee-ltr' : 'gf-marquee-rtl';
+
+                  const renderCategoryCard = (
+                    cat: (typeof deptCategories)[number],
+                    isDuplicate: boolean,
+                  ) => {
+                    const isSelected = drawerCategory === cat.name;
+                    return (
+                      <button
+                        key={isDuplicate ? `${cat.name}-dup` : cat.name}
+                        type="button"
+                        tabIndex={isDuplicate ? -1 : undefined}
+                        onClick={() => openAisleDrawer(cat.name)}
+                        className={`group w-[112px] sm:w-[132px] lg:w-[140px] shrink-0 flex flex-col justify-between rounded-2xl p-2.5 sm:p-3 text-left transition-all duration-200 bg-light-surface-container-low dark:bg-dark-surface-container border cursor-pointer overflow-hidden ${
+                          isSelected
+                            ? 'border-light-primary dark:border-dark-primary ring-2 ring-light-primary/20'
+                            : 'border-light-outline-variant/35 dark:border-dark-outline-variant/35 hover:border-light-primary/40'
+                        } active:scale-[0.97]`}
+                      >
+                        <span className="w-full font-headline font-semibold text-[12px] sm:text-[13px] leading-snug text-light-on-surface dark:text-dark-on-surface break-words whitespace-normal">
+                          {cat.name}
                         </span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => scrollDepartmentShelf(dept.title, 'left')}
-                            aria-label={`Scroll ${dept.title} left`}
-                            className="w-6 h-6 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/50 dark:border-dark-outline-variant/50 text-light-on-surface dark:text-dark-on-surface hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
-                          >
-                            <Icon name="chevron_left" className="text-[17px]" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => scrollDepartmentShelf(dept.title, 'right')}
-                            aria-label={`Scroll ${dept.title} right`}
-                            className="w-6 h-6 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/50 dark:border-dark-outline-variant/50 text-light-on-surface dark:text-dark-on-surface hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
-                          >
-                            <Icon name="chevron_right" className="text-[17px]" />
-                          </button>
+                        <div className="mt-2 w-full h-16 sm:h-20 rounded-xl overflow-hidden bg-light-surface-container-lowest dark:bg-dark-surface-container-high shadow-xs shrink-0">
+                          <ResilientImage
+                            src={cat.img}
+                            alt={cat.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                      </button>
+                    );
+                  };
+
+                  return (
+                    <div key={dept.title} className="space-y-2.5">
+                      <div className="flex flex-wrap items-end justify-between px-0.5 gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="font-headline font-bold text-[16px] text-light-on-surface dark:text-dark-on-surface leading-tight break-words">
+                            {dept.title}
+                          </h3>
+                          <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
+                            {dept.subtitle}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container">
+                            {dept.badge}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => scrollDepartmentShelf(dept.title, 'left')}
+                              aria-label={`Scroll ${dept.title} left`}
+                              className="w-6 h-6 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/50 dark:border-dark-outline-variant/50 text-light-on-surface dark:text-dark-on-surface hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
+                            >
+                              <Icon name="chevron_left" className="text-[17px]" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => scrollDepartmentShelf(dept.title, 'right')}
+                              aria-label={`Scroll ${dept.title} right`}
+                              className="w-6 h-6 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/50 dark:border-dark-outline-variant/50 text-light-on-surface dark:text-dark-on-surface hover:bg-light-primary hover:text-light-on-primary dark:hover:bg-dark-primary dark:hover:text-dark-on-primary flex items-center justify-center transition-colors shadow-2xs cursor-pointer"
+                            >
+                              <Icon name="chevron_right" className="text-[17px]" />
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div
-                      ref={(el) => {
-                        departmentScrollRefs.current[dept.title] = el;
-                      }}
-                      className="gf-scroll-strip flex items-stretch gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 scroll-px-4 sm:scroll-px-0 pb-1 scroll-smooth"
-                    >
-                      {dept.items.map((catName) => {
-                        const cat = activeCategories.find((c) => c.name === catName);
-                        if (!cat) return null;
-                        const isSelected = drawerCategory === cat.name;
-                        return (
-                          <button
-                            key={cat.name}
-                            type="button"
-                            onClick={() => openAisleDrawer(cat.name)}
-                            className={`group w-[112px] sm:w-[132px] lg:w-[140px] shrink-0 flex flex-col justify-between rounded-2xl p-2.5 sm:p-3 text-left transition-all duration-200 bg-light-surface-container-low dark:bg-dark-surface-container border cursor-pointer overflow-hidden ${
-                              isSelected
-                                ? 'border-light-primary dark:border-dark-primary ring-2 ring-light-primary/20'
-                                : 'border-light-outline-variant/35 dark:border-dark-outline-variant/35 hover:border-light-primary/40'
-                            } active:scale-[0.97]`}
+                      {animateDept ? (
+                        <div
+                          className="gf-scroll-strip overflow-hidden -mx-4 sm:mx-0 pb-1"
+                          onTouchStart={handleMarqueeTouchStart}
+                          onTouchMove={(e) =>
+                            handleMarqueeTouchMove(
+                              e,
+                              departmentTrackRefs.current[dept.title] || null,
+                            )
+                          }
+                        >
+                          <div
+                            ref={(el) => {
+                              departmentTrackRefs.current[dept.title] = el;
+                            }}
+                            className={`gf-marquee-track ${marqueeDirClass}`}
                           >
-                            <span className="w-full font-headline font-semibold text-[12px] sm:text-[13px] leading-snug text-light-on-surface dark:text-dark-on-surface break-words whitespace-normal">
-                              {cat.name}
-                            </span>
-                            <div className="mt-2 w-full h-16 sm:h-20 rounded-xl overflow-hidden bg-light-surface-container-lowest dark:bg-dark-surface-container-high shadow-xs shrink-0">
-                              <ResilientImage
-                                src={cat.img}
-                                alt={cat.name}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
+                            <div className="flex items-stretch gap-2.5 sm:gap-3.5 pr-2.5 sm:pr-3.5">
+                              {deptCategories.map((cat) => renderCategoryCard(cat, false))}
                             </div>
-                          </button>
-                        );
-                      })}
+                            <div
+                              aria-hidden="true"
+                              className="flex items-stretch gap-2.5 sm:gap-3.5 pr-2.5 sm:pr-3.5"
+                            >
+                              {deptCategories.map((cat) => renderCategoryCard(cat, true))}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          ref={(el) => {
+                            departmentScrollRefs.current[dept.title] = el;
+                          }}
+                          className="gf-scroll-strip flex items-stretch gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 scroll-px-4 sm:scroll-px-0 pb-1 scroll-smooth"
+                        >
+                          {deptCategories.map((cat) => renderCategoryCard(cat, false))}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </section>
 
               {/* Popular Groceries Catalog Grid (Synced with Merchant CMS) */}
